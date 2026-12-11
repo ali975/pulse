@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "id": "pulse_mixintest",
+  "version": "1.0.0",
+  "name": "Pulse Test: Live Mixin",
+  "description": "Mixes into the HUD, a class that is already loaded when the mod arrives.",
+  "environment": "client",
+  "entrypoints": {
+    "client": ["dev.pulse.test.mixin.MixinTestClient"]
+  },
+  "mixins": ["pulse_mixintest.mixins.json"],
+  "depends": {
+    "fabricloader": ">=0.20.0",
+    "minecraft": "26.3"
+  }
+}

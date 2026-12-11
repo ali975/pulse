@@ -1,0 +1,45 @@
+# Security and Consent
+
+Pulse asks before it runs a server's mods. This page explains what that decision means and what Pulse checks.
+
+## Mods are programs
+
+A Fabric mod can do anything the game can do. It runs in the same process, with the same permissions and the same access to your files and network. Accepting a server manifest is therefore a trust decision about the server, not a formality.
+
+Pulse does not make an untrusted mod safe. It gives you the information and the choice.
+
+## The consent screen
+
+The client shows the exact mod list the server wants to load. You can accept with **Load and join** or decline.
+
+- Accept only if you trust the server and the mods it lists.
+- Declining means the server's mods are not loaded.
+
+## trust.json
+
+Pulse remembers the SHA-256 hashes you accepted for each server in `.pulse/trust.json`.
+
+This file is a record of your decisions. It is not a safety rating for a mod, and it does not make a server trustworthy.
+
+## What Pulse verifies
+
+- The server manifest lists the mods and their SHA-256 hashes.
+- Every downloaded jar is checked against the hash in the manifest.
+- A jar that does not match is rejected instead of loaded.
+- Accepted hashes are stored per server in `.pulse/trust.json`.
+
+A hash match proves that the file is the one the server listed. It does not prove that the code is safe. The server controls both the jar and the hash it publishes.
+
+## `pulse.autoTrust`
+
+`pulse.autoTrust` exists only for automated tests. It lets test runs proceed without a person using the consent screen.
+
+It must never be used for real play. A real session should always make the trust decision on the consent screen. The verified consent test ran without `pulse.autoTrust`.
+
+## Installer integrity
+
+The installer downloads the pinned JetBrains Runtime and checks its SHA-512 before use. A corrupt archive is rejected before a launcher profile is written. This is separate from the per-mod SHA-256 checks.
+
+## Reporting a security problem
+
+Do not open a public issue for a vulnerability. See `SECURITY.md` in the repository for the private reporting process.

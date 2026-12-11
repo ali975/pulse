@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "pulse_entitytest",
+  "version": "1.0.0",
+  "name": "Pulse Test: Cube Critter",
+  "description": "Registers a new mob with its own model layer, renderer, texture and attributes.",
+  "environment": "*",
+  "entrypoints": {
+    "main": ["dev.pulse.test.entity.EntityTest"],
+    "client": ["dev.pulse.test.entity.EntityTestClient"]
+  },
+  "depends": {
+    "fabricloader": ">=0.20.0",
+    "fabric-api": "*",
+    "minecraft": "26.3"
+  }
+}

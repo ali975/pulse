@@ -1,0 +1,14 @@
+.gradle/
+.kotlin/
+build/
+out/
+run/
+run-server*/
+.tools/
+*.log
+hs_err_pid*
+replay_pid*
+.idea/
+*.iml
+.vscode/
+.DS_Store

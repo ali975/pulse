@@ -1,0 +1,1 @@
+{ "parent": "minecraft:block/cube_all", "textures": { "all": "pulse_blocktest:block/glow_cube" } }

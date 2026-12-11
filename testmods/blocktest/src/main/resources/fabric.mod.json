@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "id": "pulse_blocktest",
+  "version": "1.0.0",
+  "name": "Pulse Test: Glow Cube Block",
+  "description": "Registers a new block and block item, with its own texture, model and translation.",
+  "environment": "*",
+  "entrypoints": {
+    "main": ["dev.pulse.test.block.BlockTest"]
+  },
+  "depends": {
+    "fabricloader": ">=0.20.0",
+    "fabric-api": "*",
+    "minecraft": "26.3"
+  }
+}

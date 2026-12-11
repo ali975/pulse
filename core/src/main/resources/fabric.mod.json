@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "id": "pulse",
+  "version": "${version}",
+  "name": "Pulse",
+  "description": "Loads the mods a server needs into the running game while you join.",
+  "license": "Apache-2.0",
+  "environment": "*",
+  "entrypoints": {
+    "main": ["dev.pulse.Pulse"],
+    "client": ["dev.pulse.client.PulseClient"]
+  },
+  "mixins": ["pulse.mixins.json"],
+  "depends": {
+    "fabricloader": ">=0.20.1",
+    "fabric-api": "*",
+    "minecraft": "26.3"
+  }
+}

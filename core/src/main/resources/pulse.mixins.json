@@ -1,0 +1,11 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "dev.pulse.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "mixins": [],
+  "client": ["KeyMappingRegistryImplMixin"],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

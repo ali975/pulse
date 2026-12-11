@@ -1,0 +1,416 @@
+package dev.pulse.live;
+
+import java.lang.instrument.ClassDefinition;
+import java.lang.reflect.Field;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import net.fabricmc.loader.impl.launch.FabricLauncher;
+import net.fabricmc.loader.impl.launch.FabricLauncherBase;
+import org.objectweb.asm.Opcodes;
+import org.spongepowered.asm.mixin.FabricUtil;
+import org.spongepowered.asm.mixin.MixinEnvironment;
+import org.spongepowered.asm.mixin.Mixins;
+import org.spongepowered.asm.mixin.extensibility.IMixinConfig;
+import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
+import org.spongepowered.asm.mixin.transformer.Config;
+import org.spongepowered.asm.mixin.transformer.IMixinTransformer;
+
+import dev.pulse.PulseLog;
+
+/**
+ * Applies the mixins of a mod that arrives after the game has started.
+ *
+ * <p>Mixin normally only accepts configurations before the first class is transformed, and it refuses targets
+ * that are already loaded. Pulse works around both: it forces the processor to select the new configurations,
+ * and for every target class that is already in memory it rebuilds the class from its original bytes with
+ * every mixin (old and new) applied, then swaps the class in place through enhanced class redefinition.
+ */
+public final class LiveMixins {
+    /** Pre-mixin bytes of every class Pulse has redefined, so the original can be restored. */
+    private static final Map<String, byte[]> ORIGINALS = new HashMap<>();
+
+    private LiveMixins() {
+    }
+
+    public record Outcome(int newConfigs, int newMixins, Set<String> redefined, List<String> errors) {
+    }
+
+    /** Registers the configs, prepares them and returns the configs that were added. */
+    public static List<Config> register(String modId, int compatibility, Collection<String> configNames) {
+        Set<Config> before = new HashSet<>(Mixins.getConfigs());
+        for (String name : configNames) {
+            Mixins.addConfiguration(name);
+        }
+        List<Config> added = new ArrayList<>();
+        for (Config handle : Mixins.getConfigs()) {
+            if (before.contains(handle)) continue;
+            IMixinConfig config = handle.getConfig();
+            config.decorate(FabricUtil.KEY_MOD_ID, modId);
+            config.decorate(FabricUtil.KEY_COMPATIBILITY, compatibility);
+            added.add(handle);
+        }
+        return added;
+    }
+
+    /**
+     * Selects all pending configs and re-transforms already loaded targets.
+     *
+     * @param added       configs returned by {@link #register}
+     * @param extraTargets classes that must be rebuilt for other reasons (new class tweaker entries)
+     */
+    public static Outcome apply(List<Config> added, Set<String> extraTargets) {
+        List<String> errors = new ArrayList<>();
+        IMixinTransformer transformer = transformer();
+        Object processor = Reflect.get(transformer, "processor");
+        Field requiredField = Reflect.field(Reflect.type("org.spongepowered.asm.mixin.transformer.MixinConfig"), "required");
+
+        Set<String> targets = new LinkedHashSet<>(extraTargets);
+        int mixinCount = 0;
+
+        synchronized (processor) {
+            Map<Object, Boolean> required = new HashMap<>();
+            try {
+                // A target that is already loaded makes a "required" config throw during prepare. Pulse handles those
+                // targets itself, so prepare with required=false and restore the flag before applying.
+                for (Config handle : added) {
+                    Object config = handle.getConfig();
+                    required.put(config, requiredField.getBoolean(config));
+                    requiredField.setBoolean(config, false);
+                }
+                Reflect.call(processor, "select", new Class<?>[]{MixinEnvironment.class}, MixinEnvironment.getCurrentEnvironment());
+            } catch (IllegalAccessException e) {
+                throw new IllegalStateException(e);
+            } finally {
+                required.forEach((config, value) -> {
+                    try {
+                        requiredField.setBoolean(config, value);
+                    } catch (IllegalAccessException e) {
+                        throw new IllegalStateException(e);
+                    }
+                });
+            }
+            clearErrorState(processor, errors, "prepare");
+            if (!added.isEmpty()) {
+                PulseLog.LOG.info("Mixin may report targets 'loaded too early' above; that is expected, Pulse rebuilds those classes now");
+            }
+
+            for (Config handle : added) {
+                IMixinConfig config = handle.getConfig();
+                Set<String> configTargets = config.getTargets();
+                targets.addAll(configTargets);
+                mixinCount += Reflect.<Integer>call(config, "getMixinCount", new Class<?>[0]);
+            }
+        }
+
+        Map<String, List<IMixinInfo>> sources = mixinSources(added, targets);
+        Set<String> redefined = retransform(targets, transformer, processor, sources, errors);
+        return new Outcome(added.size(), mixinCount, redefined, errors);
+    }
+
+    /**
+     * Takes configs out of (enable=false) or puts them back into (enable=true) Mixin's processor, then rebuilds
+     * every loaded target so the classes match the new set of active mixins.
+     */
+    @SuppressWarnings("unchecked")
+    public static Outcome toggle(List<Config> handles, boolean enable) {
+        List<String> errors = new ArrayList<>();
+        IMixinTransformer transformer = transformer();
+        Object processor = Reflect.get(transformer, "processor");
+        Set<String> targets = new LinkedHashSet<>();
+        int mixinCount = 0;
+        List<Config> changed = new ArrayList<>();
+        synchronized (processor) {
+            List<Object> configs = (List<Object>) Reflect.get(processor, "configs");
+            for (Config handle : handles) {
+                Object config = handle.getConfig();
+                if (enable) {
+                    if (!REMOVED.remove(handle)) continue; // was kept in place, nothing to put back
+                    if (!configs.contains(config)) configs.add(config);
+                } else {
+                    if (REMOVED.contains(handle)) continue;
+                    String reason = structural(handle);
+                    if (reason != null) {
+                        PulseLog.LOG.info("Keeping {} applied while its mod is off: {}", handle.getName(), reason);
+                        continue;
+                    }
+                    configs.remove(config);
+                    REMOVED.add(handle);
+                }
+                changed.add(handle);
+                // getTargets() is wider than this config's own mixins; rebuild only classes it really mixes into.
+                for (String target : handle.getConfig().getTargets()) {
+                    List<IMixinInfo> own = Reflect.call(config, "getMixinsFor", new Class<?>[]{String.class}, target);
+                    if (own != null && !own.isEmpty()) targets.add(target);
+                }
+                mixinCount += Reflect.<Integer>call(config, "getMixinCount", new Class<?>[0]);
+            }
+        }
+        Map<String, List<IMixinInfo>> sources = enable ? mixinSources(changed, targets) : Map.of();
+        Set<String> redefined = retransform(targets, transformer, processor, sources, errors);
+        return new Outcome(changed.size(), mixinCount, redefined, errors);
+    }
+
+    /** Configs taken out of the processor by {@link #toggle}. */
+    private static final Set<Config> REMOVED = new HashSet<>();
+
+    /**
+     * Why a config's mixins must stay in place when its mod is switched off, or null if they can be removed.
+     * Taking fields out of a class that has live objects and compiled code (or touching an enum) crashed
+     * JetBrains Runtime in testing (C2 compiler crash, broken enum switches), so such configs are kept.
+     */
+    /** Null if every config can be taken out of the loaded classes, otherwise the first reason why not. */
+    public static String keptReason(List<Config> handles) {
+        for (Config handle : handles) {
+            String reason = structural(handle);
+            if (reason != null) return handle.getName() + ": " + reason;
+        }
+        return null;
+    }
+
+    private static String structural(Config handle) {
+        FabricLauncher launcher = FabricLauncherBase.getLauncher();
+        ClassLoader knot = launcher.getTargetClassLoader();
+        Set<String> targets = handle.getConfig().getTargets();
+        Object config = handle.getConfig();
+        for (Class<?> c : Instr.get().getAllLoadedClasses()) {
+            if (c.getClassLoader() != knot || !targets.contains(c.getName())) continue;
+            try {
+                List<IMixinInfo> infos = Reflect.call(config, "getMixinsFor", new Class<?>[]{String.class}, c.getName());
+                if (infos == null || infos.isEmpty()) continue;
+                if (c.isEnum()) return c.getName() + " is an enum";
+                byte[] original = launcher.getClassByteArray(c.getName(), true);
+                if (original == null) return c.getName() + ": original bytes unavailable";
+                Set<String> originalFields = new HashSet<>();
+                new org.objectweb.asm.ClassReader(original).accept(new org.objectweb.asm.ClassVisitor(org.objectweb.asm.Opcodes.ASM9) {
+                    @Override
+                    public org.objectweb.asm.FieldVisitor visitField(int access, String name, String descriptor, String signature, Object value) {
+                        originalFields.add(name);
+                        return null;
+                    }
+                }, org.objectweb.asm.ClassReader.SKIP_CODE);
+                Set<String> present = new HashSet<>();
+                for (Field f : c.getDeclaredFields()) present.add(f.getName());
+                // Only fields this config's own mixins add (fields declared in the mixin class that are not @Shadow).
+                for (IMixinInfo info : infos) {
+                    for (org.objectweb.asm.tree.FieldNode field : info.getClassNode(0).fields) {
+                        boolean shadow = field.visibleAnnotations != null && field.visibleAnnotations.stream()
+                                .anyMatch(a -> a.desc.endsWith("/Shadow;"));
+                        if (field.invisibleAnnotations != null && field.invisibleAnnotations.stream().anyMatch(a -> a.desc.endsWith("/Shadow;"))) shadow = true;
+                        if (shadow || originalFields.contains(field.name)) continue;
+                        if (present.contains(field.name)) return c.getName() + " has field " + field.name + " added by " + info.getName();
+                        // Mixin can rename a unique field on conflict; any unknown added field then counts.
+                        for (String name : present) {
+                            if (!originalFields.contains(name) && name.contains(field.name)) {
+                                return c.getName() + " has field " + name + " added by " + info.getName();
+                            }
+                        }
+                    }
+                }
+            } catch (Throwable t) {
+                return c.getName() + ": cannot inspect (" + describe(t) + ")";
+            }
+        }
+        return null;
+    }
+
+    private static Map<String, List<IMixinInfo>> mixinSources(List<Config> added, Set<String> targets) {
+        Map<String, List<IMixinInfo>> sources = new HashMap<>();
+        for (Config handle : added) {
+            Object config = handle.getConfig();
+            for (String target : targets) {
+                List<IMixinInfo> infos = Reflect.call(config, "getMixinsFor", new Class<?>[]{String.class}, target);
+                if (infos != null && !infos.isEmpty()) sources.computeIfAbsent(target, k -> new ArrayList<>()).addAll(infos);
+            }
+        }
+        return sources;
+    }
+
+    /** Rebuilds the given classes if they are loaded. Classes that are not loaded yet pick the changes up on load. */
+    public static Set<String> retransform(Set<String> targets, IMixinTransformer transformer, Object processor,
+            Map<String, List<IMixinInfo>> sources, List<String> errors) {
+        Set<String> redefined = new LinkedHashSet<>();
+        if (targets.isEmpty()) return redefined;
+        FabricLauncher launcher = FabricLauncherBase.getLauncher();
+        ClassLoader knot = launcher.getTargetClassLoader();
+
+        Map<String, Class<?>> loaded = new HashMap<>();
+        for (Class<?> c : Instr.get().getAllLoadedClasses()) {
+            if (c.getClassLoader() == knot && targets.contains(c.getName())) loaded.put(c.getName(), c);
+        }
+
+        List<ClassDefinition> definitions = new ArrayList<>();
+        Map<String, Set<String>> fieldsBefore = new HashMap<>();
+        for (Map.Entry<String, Class<?>> e : loaded.entrySet()) {
+            String name = e.getKey();
+            LivePump.tick();
+            try {
+                byte[] original = launcher.getClassByteArray(name, true);
+                if (original == null) {
+                    errors.add(name + ": original bytes not found");
+                    continue;
+                }
+                byte[] rebuilt = transformer.transformClassBytes(name, name, original);
+                rebuilt = LateMixinCompat.addInstanceGuards(name, original, rebuilt, sources.getOrDefault(name, List.of()));
+                rebuilt = keepAccess(e.getValue(), rebuilt);
+                if (e.getValue().isEnum() && changesFields(e.getValue(), rebuilt)) {
+                    // Redefining an enum with a new field layout corrupts its constants (seen: Direction.NORTH.name()
+                    // became "north", which broke every switch over Direction). Leave such enums as they are.
+                    PulseLog.LOG.warn("Not rebuilding enum {}: its new mixins would add fields to a loaded enum; those mixins stay unapplied until restart", name);
+                    continue;
+                }
+                ORIGINALS.putIfAbsent(name, original);
+                fieldsBefore.put(name, LateMixinCompat.declaredFields(e.getValue()));
+                definitions.add(new ClassDefinition(e.getValue(), rebuilt));
+            } catch (Throwable t) {
+                errors.add(name + ": " + describe(t));
+                PulseLog.LOG.error("Rebuilding {} failed", name, t);
+                clearErrorState(processor, errors, name);
+            }
+        }
+
+        // One batch first: every redefinition is a VM-wide safepoint that throws away compiled code, so a batch
+        // of 200 classes is far faster (and far gentler on the VM) than 200 single redefinitions. If the batch is
+        // rejected, fall back to one by one so a single bad class cannot block the rest.
+        List<ClassDefinition> done = new ArrayList<>();
+        LivePump.tick();
+        try {
+            Instr.redefine(definitions);
+            done.addAll(definitions);
+        } catch (Throwable batch) {
+            PulseLog.LOG.warn("Batch redefinition of {} classes failed ({}); retrying one by one", definitions.size(), describe(batch));
+            for (ClassDefinition definition : definitions) {
+                LivePump.tick();
+                try {
+                    Instr.redefine(List.of(definition));
+                    done.add(definition);
+                } catch (Throwable t) {
+                    errors.add(definition.getDefinitionClass().getName() + ": redefinition failed: " + describe(t));
+                    PulseLog.LOG.error("Redefining {} failed", definition.getDefinitionClass().getName(), t);
+                }
+            }
+        }
+        LivePump.tick();
+        // Late static fields: an initializer can read another rebuilt class's late static field, so the order
+        // matters and is not known. Retry the failures in further passes while each pass makes progress.
+        List<ClassDefinition> pending = new ArrayList<>(done);
+        Map<ClassDefinition, List<String>> failures = new HashMap<>();
+        for (int pass = 0; pass < 10 && !pending.isEmpty(); pass++) {
+            List<ClassDefinition> failed = new ArrayList<>();
+            failures.clear();
+            for (ClassDefinition definition : pending) {
+                String name = definition.getDefinitionClass().getName();
+                List<String> own = new ArrayList<>();
+                LateMixinCompat.initializeStaticFields(definition.getDefinitionClass(), fieldsBefore.getOrDefault(name, Set.of()),
+                        sources.getOrDefault(name, List.of()), own);
+                if (!own.isEmpty()) {
+                    failed.add(definition);
+                    failures.put(definition, own);
+                }
+            }
+            if (failed.size() == pending.size()) break; // no progress: report what is left
+            pending = failed;
+        }
+        failures.values().forEach(errors::addAll);
+        for (ClassDefinition definition : done) {
+            String name = definition.getDefinitionClass().getName();
+            LateMixinCompat.initializeInstanceFields(definition.getDefinitionClass(), fieldsBefore.getOrDefault(name, Set.of()),
+                    sources.getOrDefault(name, List.of()));
+        }
+        for (ClassDefinition definition : done) redefined.add(definition.getDefinitionClass().getName());
+        return redefined;
+    }
+
+    /**
+     * Never narrows access: code that already linked against a public/protected member of the running class
+     * (an access widener applied when the class first loaded, or another mod's mixin) must keep working after a rebuild.
+     */
+    private static byte[] keepAccess(Class<?> loaded, byte[] rebuilt) {
+        Map<String, Integer> current = new HashMap<>();
+        for (var m : loaded.getDeclaredMethods()) current.put(m.getName() + org.objectweb.asm.Type.getMethodDescriptor(m), m.getModifiers());
+        for (var c : loaded.getDeclaredConstructors()) current.put("<init>" + org.objectweb.asm.Type.getConstructorDescriptor(c), c.getModifiers());
+        for (var f : loaded.getDeclaredFields()) current.put("F" + f.getName(), f.getModifiers());
+        org.objectweb.asm.ClassReader reader = new org.objectweb.asm.ClassReader(rebuilt);
+        org.objectweb.asm.tree.ClassNode node = new org.objectweb.asm.tree.ClassNode();
+        reader.accept(node, 0);
+        boolean[] changed = {false};
+        java.util.function.BiFunction<Integer, Integer, Integer> widen = (access, live) -> {
+            int liveRank = rank(live), newRank = rank(access);
+            if (liveRank <= newRank) return access;
+            changed[0] = true;
+            int cleared = access & ~(Opcodes.ACC_PUBLIC | Opcodes.ACC_PROTECTED | Opcodes.ACC_PRIVATE);
+            return cleared | (liveRank == 3 ? Opcodes.ACC_PUBLIC : liveRank == 2 ? Opcodes.ACC_PROTECTED : 0);
+        };
+        for (var m : node.methods) {
+            Integer live = current.get(m.name + m.desc);
+            if (live != null) m.access = widen.apply(m.access, live);
+        }
+        for (var f : node.fields) {
+            Integer live = current.get("F" + f.name);
+            if (live != null) f.access = widen.apply(f.access, live);
+        }
+        if (!changed[0]) return rebuilt;
+        org.objectweb.asm.ClassWriter writer = new org.objectweb.asm.ClassWriter(reader, 0);
+        node.accept(writer);
+        PulseLog.LOG.info("Kept the running access level of members in {}", loaded.getName());
+        return writer.toByteArray();
+    }
+
+    private static boolean changesFields(Class<?> loaded, byte[] rebuilt) {
+        Set<String> now = new HashSet<>();
+        for (Field f : loaded.getDeclaredFields()) now.add(f.getName() + ":" + org.objectweb.asm.Type.getDescriptor(f.getType()));
+        Set<String> next = new HashSet<>();
+        new org.objectweb.asm.ClassReader(rebuilt).accept(new org.objectweb.asm.ClassVisitor(Opcodes.ASM9) {
+            @Override
+            public org.objectweb.asm.FieldVisitor visitField(int access, String name, String descriptor, String signature, Object value) {
+                next.add(name + ":" + descriptor);
+                return null;
+            }
+        }, org.objectweb.asm.ClassReader.SKIP_CODE);
+        return !now.equals(next);
+    }
+
+    /** 3 public, 2 protected, 1 package, 0 private (works for both reflection modifiers and ASM flags). */
+    private static int rank(int access) {
+        if ((access & Opcodes.ACC_PUBLIC) != 0) return 3;
+        if ((access & Opcodes.ACC_PROTECTED) != 0) return 2;
+        if ((access & Opcodes.ACC_PRIVATE) != 0) return 0;
+        return 1;
+    }
+
+    public static IMixinTransformer transformer() {
+        return Reflect.getStatic(Reflect.type("net.fabricmc.loader.impl.launch.knot.MixinServiceKnot"), "transformer");
+    }
+
+    public static Object processor() {
+        return Reflect.get(transformer(), "processor");
+    }
+
+    public static boolean hasOriginal(String className) {
+        return ORIGINALS.containsKey(className);
+    }
+
+    private static void clearErrorState(Object processor, List<String> errors, String where) {
+        Field f = Reflect.field(processor.getClass(), "errorState");
+        try {
+            if (f.getBoolean(processor)) {
+                f.setBoolean(processor, false);
+                errors.add("mixin error during " + where + " (see log)");
+            }
+        } catch (IllegalAccessException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    static String describe(Throwable t) {
+        Throwable root = t;
+        while (root.getCause() != null && root.getCause() != root) root = root.getCause();
+        return root.getClass().getSimpleName() + ": " + root.getMessage();
+    }
+}
