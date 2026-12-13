@@ -1,0 +1,74 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 25
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build
+        run: ./gradlew build --warning-mode all --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pulse-jars
+          path: |
+            installer/build/libs/pulse-installer-*.jar
+            core/build/libs/pulse-core-*.jar
+          if-no-files-found: error
+
+  # Runs the real installer on each platform: downloads the pinned JetBrains Runtime,
+  # checks its SHA-512, writes the launcher profile and starts the installed runtime.
+  installer:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: actions/download-artifact@v4
+        with:
+          name: pulse-jars
+          path: jars
+      - name: Install into an isolated Minecraft folder
+        run: |
+          mc="$RUNNER_TEMP/minecraft"
+          mkdir -p "$mc"
+          echo '{"profiles":{"keep":{"name":"Keep me","type":"custom"}},"settings":{}}' > "$mc/launcher_profiles.json"
+          java -jar jars/installer/build/libs/pulse-installer-*.jar --cli --minecraft-dir "$mc" | tee install.log
+      - name: Check profile and runtime
+        run: |
+          mc="$RUNNER_TEMP/minecraft"
+          java_path="$(grep '^JAVA=' install.log | cut -d= -f2- | tr -d '\r')"
+          # javaw.exe has no console output; use java.exe next to it on Windows.
+          java_path="${java_path%javaw.exe}"; [[ "$java_path" == *bin[\\/] ]] && java_path="${java_path}java.exe"
+          echo "Runtime: $java_path"
+          "$java_path" -XX:+AllowEnhancedClassRedefinition -version
+          grep -q '"keep"' "$mc/launcher_profiles.json"
+          grep -q 'pulse-26.3' "$mc/launcher_profiles.json"
+          grep -q 'AllowEnhancedClassRedefinition' "$mc/launcher_profiles.json"
+          test -s "$mc/pulse/mods/pulse-core.jar"
+          test -s "$mc/pulse/pulse-agent.jar"
+      - name: Second run reuses the runtime
+        run: java -jar jars/installer/build/libs/pulse-installer-*.jar --cli --minecraft-dir "$RUNNER_TEMP/minecraft" | grep -i 'zaten kurulu'
