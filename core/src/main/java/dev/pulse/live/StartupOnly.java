@@ -98,7 +98,7 @@ final class StartupOnly {
     }
 
     /** Enum constants are conventionally public static final UPPER_CASE names; a cached reference usually is not. */
-    private static boolean looksLikeConstant(String name) {
+    static boolean looksLikeConstant(String name) {
         if (name.isEmpty()) return false;
         for (int i = 0; i < name.length(); i++) {
             char c = name.charAt(i);

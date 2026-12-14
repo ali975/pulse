@@ -10,7 +10,7 @@ No. Pulse is installed as a profile in the official Minecraft launcher. You sele
 
 ### Do I need to restart Minecraft to join a Pulse server?
 
-No. Start the Pulse profile as usual; the server's mods load while the game is running. Switching between two versions of the same mod still needs a restart. Some mods also stay loaded until restart for other reasons: they replace an engine part (such as Sodium), their mixins added fields to already loaded classes, or they are needed by another mod that stays on.
+No. Start the Pulse profile as usual; the server's mods load while the game is running. Switching between two versions of the same mod still needs a restart. Some mods also stay loaded until restart for other reasons: they replace an engine part (such as Sodium), their mixins added fields to already loaded classes, they are needed by another mod that stays on, or one of their target classes loaded after their mixins arrived. `-Dpulse.keepStructuralMixins=false` opts into the experimental member-preserving switch-off for classes Pulse itself rebuilt.
 
 ### Do I have to install the server's mods myself?
 
@@ -18,11 +18,11 @@ No. Pulse downloads the jars you are missing, with your consent, and checks each
 
 ### Is it safe to accept a server's mod list?
 
-Only if you trust the server. Mods are programs and run with the game's permissions. The client shows the exact list, and Pulse remembers the SHA-256 hashes you accepted for each server in `.pulse/trust.json`. A matching hash proves which file you received; it does not prove that the mod is safe. `pulse.autoTrust` exists only for automated tests and must never be used for real play.
+Only if you trust the server. Mods are programs and run with the game's permissions. The client shows every mod in a scrollable list with its id, name, version, size and a SHA-256 prefix, and Pulse remembers the SHA-256 hashes you accepted for each server address in `.pulse/trust.json` (only after a successful load). Before loading, each jar's `fabric.mod.json` id and version must match the entry you saw. A matching hash proves which file you received; it does not prove that the mod is safe. `pulse.autoTrust` exists only for automated tests and must never be used for real play.
 
 ### What happens when I leave a server?
 
-Leaving changes nothing by itself. The next server's manifest decides. Mods it does not need are switched off: their mixins are removed from loaded classes, their event listeners and key bindings are removed, and their assets disappear after a resource reload. Mods it needs that were switched off earlier are switched back on from the cache without running their initializers again. A vanilla server or singleplayer world switches every live mod off. Switched-off mods' block/item/entity registry entries stay registered but unused until restart.
+Leaving changes nothing by itself. The next server's manifest decides. Mods it does not need are switched off (with their jar-in-jar libraries): their mixins are removed from loaded classes, their event listeners and key bindings are removed, and their assets disappear after a resource reload. Switch-off is transactional; an error keeps the mod in its previous state and fails the join cleanly. Mods it needs that were switched off earlier are switched back on from the cache without running their initializers again. A vanilla server or singleplayer world switches every live mod off. Switched-off mods' block/item/entity registry entries stay registered but unused until restart.
 
 ### Why is Sodium still loaded after I leave?
 

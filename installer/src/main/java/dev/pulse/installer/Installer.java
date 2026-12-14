@@ -5,6 +5,7 @@ import java.io.BufferedOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.Reader;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -12,8 +13,10 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFileAttributeView;
 import java.nio.file.attribute.PosixFilePermission;
 import java.security.MessageDigest;
@@ -27,7 +30,14 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Properties;
 import java.util.Set;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.ZipEntry;
@@ -35,13 +45,30 @@ import java.util.zip.ZipInputStream;
 
 /** Installs an isolated Pulse profile into the official Minecraft launcher. */
 final class Installer {
-    static final String PROFILE_ID = "pulse-26.3";
-    static final String PROFILE_NAME = "Pulse 26.3";
-    static final String FABRIC_VERSION_ID = "fabric-loader-0.20.1-26.3";
+    static final String MINECRAFT_VERSION = buildInfo("minecraft", "26.3");
+    static final String LOADER_VERSION = buildInfo("loader", "0.20.1");
+    static final String INSTALLER_VERSION = buildInfo("version", "0.2.0");
+    static final String PROFILE_ID = "pulse-" + MINECRAFT_VERSION;
+    static final String PROFILE_NAME = "Pulse " + MINECRAFT_VERSION;
+    static final String FABRIC_VERSION_ID = "fabric-loader-" + LOADER_VERSION + "-" + MINECRAFT_VERSION;
 
-    private static final String FABRIC_PROFILE_URL =
-            "https://meta.fabricmc.net/v2/versions/loader/26.3/0.20.1/profile/json";
+    private static final String FABRIC_PROFILE_URL = "https://meta.fabricmc.net/v2/versions/loader/"
+            + MINECRAFT_VERSION + "/" + LOADER_VERSION + "/profile/json";
     private static final String JBR_BASE_URL = "https://cache-redirector.jetbrains.com/intellij-jbr/";
+    private static final String FABRIC_MAIN_CLASS = "net.fabricmc.loader.impl.launch.knot.KnotClient";
+    private static final long MAX_DOWNLOAD_BYTES = 512L * 1024 * 1024;
+    private static final long MAX_EXTRACT_BYTES = 2L * 1024 * 1024 * 1024;
+    private static final long MAX_METADATA_BYTES = 16L * 1024 * 1024;
+    private static final int MAX_ARCHIVE_ENTRIES = 200_000;
+    private static final Set<String> ALLOWED_LIBRARY_HOSTS = Set.of(
+            "maven.fabricmc.net", "libraries.minecraft.net", "repo.maven.apache.org", "repo1.maven.org");
+    private static final Set<String> ALLOWED_PROFILE_KEYS = Set.of(
+            "id", "inheritsFrom", "releaseTime", "time", "type", "mainClass", "arguments", "libraries", "complianceLevel");
+    private static final ScheduledExecutorService WATCHDOG = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "Pulse-Installer-Watchdog");
+        t.setDaemon(true);
+        return t;
+    });
 
     private static final List<Platform> PLATFORMS = List.of(
             new Platform("windows-x64", "jbr-25.0.4-windows-x64-b508.27",
@@ -85,36 +112,60 @@ final class Installer {
         this.platform = platform;
     }
 
+    private static String buildInfo(String key, String fallback) {
+        try (Reader reader = new java.io.InputStreamReader(
+                Installer.class.getResourceAsStream("/pulse-installer.properties"), StandardCharsets.UTF_8)) {
+            Properties props = new Properties();
+            props.load(reader);
+            String value = props.getProperty(key);
+            return value == null || value.isBlank() ? fallback : value;
+        } catch (IOException | RuntimeException e) {
+            return fallback;
+        }
+    }
+
     Result install(Path minecraftDir, Path localRuntimeArchive) throws Exception {
         minecraftDir = minecraftDir.toAbsolutePath().normalize();
         Path gameDir = minecraftDir.resolve("pulse");
         Path mods = gameDir.resolve("mods");
         Path runtimeDir = minecraftDir.resolve("runtime");
-        Files.createDirectories(mods);
         Files.createDirectories(runtimeDir);
 
+        // Validate and install everything remote/expensive before replacing files in the live game directory.
+        Path java = runtimeDir.resolve(platform.directory()).resolve(platform.javaPath());
+        if (!Files.isRegularFile(java)) {
+            installRuntime(runtimeDir, localRuntimeArchive);
+        } else {
+            log.accept("JetBrains Runtime zaten kurulu; yeniden indirilmiyor.");
+            if (localRuntimeArchive != null) verifyArchive(localRuntimeArchive, "Runtime archive");
+        }
+        if (!Files.isRegularFile(java)) throw new IOException("JetBrains Runtime executable was not installed: " + java);
+
+        log.accept("Fabric " + LOADER_VERSION + " / Minecraft " + MINECRAFT_VERSION + " profili hazırlanıyor…");
+        installFabricVersion(minecraftDir);
+
+        Files.createDirectories(mods);
         log.accept("Pulse çekirdeği ve Fabric API kuruluyor…");
         Path agent = gameDir.resolve("pulse-agent.jar");
         extractResource("pulse-agent.jar", agent);
         extractResource("pulse-core.jar", mods.resolve("pulse-core.jar"));
         extractResource("fabric-api.jar", mods.resolve("fabric-api.jar"));
 
-        Path java = runtimeDir.resolve(platform.directory()).resolve(platform.javaPath());
-        if (!Files.isRegularFile(java)) {
-            installRuntime(runtimeDir, localRuntimeArchive);
-        } else {
-            log.accept("JetBrains Runtime zaten kurulu; yeniden indirilmiyor.");
-        }
-        if (!Files.isRegularFile(java)) throw new IOException("JetBrains Runtime executable was not installed: " + java);
-
-        log.accept("Fabric 0.20.1 / Minecraft 26.3 profili alınıyor…");
-        installFabricVersion(minecraftDir);
         updateLauncherProfiles(minecraftDir, gameDir, agent, java);
 
         Result result = new Result(minecraftDir, gameDir, java, PROFILE_ID);
         verify(result);
         log.accept("Kurulum doğrulandı. Resmî launcher'da ‘" + PROFILE_NAME + "’ profilini seçebilirsin.");
         return result;
+    }
+
+    private Path verifyArchive(Path archive, String what) throws IOException {
+        if (!Files.isRegularFile(archive)) throw new IOException(what + " does not exist: " + archive);
+        String actual = sha512(archive);
+        if (!actual.equals(platform.sha512())) {
+            throw new IOException("JetBrains Runtime SHA-512 mismatch. Expected " + platform.sha512() + ", got " + actual);
+        }
+        return archive;
     }
 
     static Platform detect() {
@@ -161,6 +212,7 @@ final class Installer {
 
     private void installRuntime(Path runtimeDir, Path localArchive) throws Exception {
         Path archive = localArchive;
+        boolean temporaryArchive = localArchive == null;
         boolean downloaded = false;
         if (archive == null) {
             archive = runtimeDir.resolve(platform.archive());
@@ -171,14 +223,16 @@ final class Installer {
             }
         }
         archive = archive.toAbsolutePath().normalize();
-        if (!Files.isRegularFile(archive)) throw new IOException("Runtime archive does not exist: " + archive);
-        String actual = sha512(archive);
-        if (!actual.equals(platform.sha512())) {
+        try {
+            verifyArchive(archive, "Runtime archive");
+        } catch (IOException e) {
             if (downloaded) Files.deleteIfExists(archive);
-            throw new IOException("JetBrains Runtime SHA-512 mismatch. Expected " + platform.sha512() + ", got " + actual);
+            throw e;
         }
         log.accept("JetBrains Runtime doğrulandı ve açılıyor…");
+        deleteStaleTempDirs(runtimeDir);
         Path unpack = Files.createTempDirectory(runtimeDir, ".pulse-jbr-");
+        boolean extracted = false;
         try {
             if (platform.archive().endsWith(".zip")) {
                 unzip(archive, unpack);
@@ -190,36 +244,142 @@ final class Installer {
             Path target = runtimeDir.resolve(platform.directory());
             if (Files.exists(target)) deleteTree(target); // Clean up an interrupted earlier extraction.
             move(source, target);
+            extracted = true;
         } finally {
             deleteTree(unpack);
+            if (extracted && temporaryArchive) {
+                try {
+                    Files.deleteIfExists(archive);
+                } catch (IOException e) {
+                    log.accept("Geçici runtime arşivi silinemedi: " + archive);
+                }
+            }
         }
     }
 
-    private void installFabricVersion(Path minecraftDir) throws Exception {
+    private void deleteStaleTempDirs(Path runtimeDir) {
+        try (var entries = Files.list(runtimeDir)) {
+            for (Path path : entries.filter(p -> p.getFileName().toString().startsWith(".pulse-jbr-")
+                    && Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS)).toList()) {
+                try {
+                    deleteTree(path);
+                } catch (IOException e) {
+                    log.accept("Eski geçici klasör silinemedi: " + path);
+                }
+            }
+        } catch (IOException ignored) {
+            // runtime directory is best effort
+        }
+    }
+
+    void installFabricVersion(Path minecraftDir) throws Exception {
         Path versionDir = minecraftDir.resolve("versions").resolve(FABRIC_VERSION_ID);
         Files.createDirectories(versionDir);
         Path target = versionDir.resolve(FABRIC_VERSION_ID + ".json");
+        if (Files.isRegularFile(target)) {
+            try {
+                validateFabricProfile(Json.object(Json.parse(Files.readString(target))));
+                log.accept("Fabric profili zaten kurulu; yeniden indirilmiyor.");
+                return;
+            } catch (RuntimeException | IOException e) {
+                log.accept("Kayıtlı Fabric profili geçersiz (" + e.getMessage() + "); yeniden indiriliyor…");
+            }
+        }
         Path temp = Files.createTempFile(versionDir, "profile", ".tmp");
         try {
             download(URI.create(FABRIC_PROFILE_URL), temp);
             Map<String, Object> profile = Json.object(Json.parse(Files.readString(temp)));
-            if (!FABRIC_VERSION_ID.equals(profile.get("id"))
-                    || !"26.3".equals(profile.get("inheritsFrom"))
-                    || !"net.fabricmc.loader.impl.launch.knot.KnotClient".equals(profile.get("mainClass"))) {
-                throw new IOException("Fabric Meta returned an unexpected profile");
-            }
+            validateFabricProfile(profile);
             move(temp, target);
         } finally {
             Files.deleteIfExists(temp);
         }
     }
 
-    private void updateLauncherProfiles(Path minecraftDir, Path gameDir, Path agent, Path java) throws Exception {
+    /** Validates the downloaded Fabric Meta profile before it becomes a launcher version the official launcher runs. */
+    static void validateFabricProfile(Map<String, Object> profile) throws IOException {
+        for (String key : profile.keySet()) {
+            if (!ALLOWED_PROFILE_KEYS.contains(key)) throw new IOException("Fabric profile has an unexpected field: " + key);
+        }
+        if (!FABRIC_VERSION_ID.equals(profile.get("id"))
+                || !MINECRAFT_VERSION.equals(profile.get("inheritsFrom"))
+                || !FABRIC_MAIN_CLASS.equals(profile.get("mainClass"))) {
+            throw new IOException("Fabric Meta returned an unexpected profile");
+        }
+        if (profile.containsKey("type") && !"release".equals(profile.get("type"))) {
+            throw new IOException("Fabric profile type is not release");
+        }
+        Object argsObject = profile.get("arguments");
+        if (argsObject != null) {
+            Map<String, Object> args;
+            try {
+                args = Json.object(argsObject);
+            } catch (IllegalArgumentException e) {
+                throw new IOException("Fabric profile arguments are malformed", e);
+            }
+            for (String key : args.keySet()) {
+                if (!key.equals("game") && !key.equals("jvm")) {
+                    throw new IOException("Fabric profile has an unexpected arguments section: " + key);
+                }
+            }
+            Object jvmObject = args.get("jvm");
+            if (jvmObject != null && !(jvmObject instanceof List<?>)) throw new IOException("Malformed profile JVM arguments");
+            if (jvmObject instanceof List<?> jvm) {
+                for (Object item : jvm) {
+                    if (!(item instanceof String arg)) throw new IOException("Malformed profile JVM argument");
+                    String lower = arg.toLowerCase(Locale.ROOT);
+                    if (lower.startsWith("-javaagent") || lower.startsWith("-agentpath") || lower.startsWith("-agentlib")
+                            || lower.startsWith("-xbootclasspath") || arg.startsWith("@") || lower.contains("javaagent")) {
+                        throw new IOException("Fabric profile contains an unsafe JVM argument: " + arg);
+                    }
+                }
+            }
+            Object gameObject = args.get("game");
+            if (gameObject != null && !(gameObject instanceof List<?>)) throw new IOException("Malformed profile game arguments");
+        }
+        Object librariesObject = profile.get("libraries");
+        if (!(librariesObject instanceof List<?> libraries) || libraries.isEmpty()) {
+            throw new IOException("Fabric profile has no libraries");
+        }
+        for (Object item : libraries) {
+            Map<String, Object> library;
+            try {
+                library = Json.object(item);
+            } catch (IllegalArgumentException e) {
+                throw new IOException("Fabric profile library entry is malformed", e);
+            }
+            if (!(library.get("name") instanceof String name) || name.isBlank()) {
+                throw new IOException("Fabric profile library has no name");
+            }
+            Object urlObject = library.get("url");
+            if (urlObject != null) {
+                if (!(urlObject instanceof String urlText)) throw new IOException("Fabric profile library URL is not a string");
+                URI uri;
+                try {
+                    uri = URI.create(urlText);
+                } catch (IllegalArgumentException e) {
+                    throw new IOException("Malformed library URL: " + urlText, e);
+                }
+                String host = uri.getHost();
+                if (!"https".equalsIgnoreCase(uri.getScheme()) || host == null
+                        || !ALLOWED_LIBRARY_HOSTS.contains(host.toLowerCase(Locale.ROOT))) {
+                    throw new IOException("Fabric profile library uses a disallowed URL: " + urlText);
+                }
+            }
+            if (library.get("sha1") == null && library.get("sha256") == null) {
+                throw new IOException("Fabric profile library has no checksum: " + name);
+            }
+        }
+    }
+
+    void updateLauncherProfiles(Path minecraftDir, Path gameDir, Path agent, Path java) throws Exception {
         Path file = minecraftDir.resolve("launcher_profiles.json");
         Map<String, Object> root;
         if (Files.isRegularFile(file)) {
             root = Json.object(Json.parse(Files.readString(file)));
-            Files.copy(file, minecraftDir.resolve("launcher_profiles.json.pulse-backup"), StandardCopyOption.REPLACE_EXISTING);
+            Path backup = minecraftDir.resolve("launcher_profiles.json.pulse-backup");
+            // Keep the first pre-Pulse backup pristine across re-installs.
+            if (!Files.exists(backup)) Files.copy(file, backup);
         } else {
             root = new LinkedHashMap<>();
         }
@@ -286,17 +446,16 @@ final class Installer {
         Files.createDirectories(target.toAbsolutePath().getParent());
         Path temp = Files.createTempFile(target.toAbsolutePath().getParent(), "download", ".tmp");
         HttpRequest request = HttpRequest.newBuilder(uri).timeout(Duration.ofMinutes(5))
-                .header("User-Agent", "Pulse-Installer/0.1.0").GET().build();
+                .header("User-Agent", "Pulse-Installer/" + INSTALLER_VERSION).GET().build();
         try {
             HttpResponse<InputStream> response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
             if (response.statusCode() != 200) {
-                try (InputStream in = response.body()) {
-                    in.transferTo(OutputStream.nullOutputStream());
-                }
+                // Closing releases the connection; the error body is not used.
+                response.body().close();
                 throw new IOException("HTTP " + response.statusCode() + " while downloading " + uri);
             }
             try (InputStream in = response.body(); OutputStream out = new BufferedOutputStream(Files.newOutputStream(temp))) {
-                in.transferTo(out);
+                copyWithTimeout(in, out, Duration.ofSeconds(60), MAX_DOWNLOAD_BYTES, uri.toString());
             }
             move(temp, target);
         } catch (InterruptedException e) {
@@ -307,18 +466,72 @@ final class Installer {
         }
     }
 
-    private static void unzip(Path archive, Path destination) throws IOException {
+    /**
+     * HttpRequest.timeout covers the response headers, not the body stream, so a stalled CDN body would hang
+     * forever. A watchdog closes the stream after a period without bytes; a hard byte cap bounds the download.
+     */
+    static void copyWithTimeout(InputStream in, OutputStream out, Duration idle, long maxBytes, String what) throws IOException {
+        AtomicBoolean stalled = new AtomicBoolean();
+        AtomicLong lastActivity = new AtomicLong(System.nanoTime());
+        long idleMillis = Math.max(1000, idle.toMillis());
+        ScheduledFuture<?> watchdog = WATCHDOG.scheduleAtFixedRate(() -> {
+            if (System.nanoTime() - lastActivity.get() > idle.toNanos()) {
+                stalled.set(true);
+                try {
+                    in.close();
+                } catch (IOException ignored) {
+                    // the read below reports the interruption
+                }
+            }
+        }, idleMillis, Math.max(500, idleMillis / 3), TimeUnit.MILLISECONDS);
+        byte[] buffer = new byte[64 * 1024];
+        try {
+            long total = 0;
+            int read;
+            while ((read = in.read(buffer)) >= 0) {
+                if (read == 0) continue;
+                total += read;
+                if (total > maxBytes) throw new IOException("Download exceeds " + maxBytes + " bytes: " + what);
+                out.write(buffer, 0, read);
+                lastActivity.set(System.nanoTime());
+            }
+            if (stalled.get()) throw new IOException("Download stalled for " + idle.toSeconds() + "s: " + what);
+        } catch (IOException e) {
+            if (stalled.get()) throw new IOException("Download stalled for " + idle.toSeconds() + "s: " + what, e);
+            throw e;
+        } finally {
+            watchdog.cancel(true);
+        }
+    }
+
+    static void unzip(Path archive, Path destination) throws IOException {
+        Path root = destination.toRealPath();
+        int entries = 0;
+        long total = 0;
         try (ZipInputStream zip = new ZipInputStream(new BufferedInputStream(Files.newInputStream(archive)))) {
             ZipEntry entry;
+            byte[] buffer = new byte[64 * 1024];
             while ((entry = zip.getNextEntry()) != null) {
-                Path target = destination.resolve(entry.getName()).normalize();
-                if (!target.startsWith(destination)) throw new IOException("Unsafe ZIP entry: " + entry.getName());
+                if (++entries > MAX_ARCHIVE_ENTRIES) throw new IOException("ZIP has too many entries");
+                String name = entry.getName();
+                if (name.indexOf('\0') >= 0) throw new IOException("Unsafe ZIP entry");
+                Path target = root.resolve(name).normalize();
+                if (!target.startsWith(root)) throw new IOException("Unsafe ZIP entry: " + name);
                 if (entry.isDirectory()) {
+                    ensureParent(root, target);
+                    rejectSymlinkTarget(target, "ZIP directory " + name);
                     Files.createDirectories(target);
                 } else {
-                    Files.createDirectories(target.getParent());
+                    ensureParent(root, target);
+                    rejectSymlinkTarget(target, "ZIP entry " + name);
                     try (OutputStream out = new BufferedOutputStream(Files.newOutputStream(target))) {
-                        zip.transferTo(out);
+                        int n;
+                        while ((n = zip.read(buffer)) >= 0) {
+                            if (n == 0) continue;
+                            total += n;
+                            if (total > MAX_EXTRACT_BYTES) throw new IOException("ZIP expands beyond " + MAX_EXTRACT_BYTES + " bytes");
+                            out.write(buffer, 0, n);
+                        }
                     }
                 }
                 zip.closeEntry();
@@ -326,11 +539,13 @@ final class Installer {
         }
     }
 
-    private void untarGz(Path archive, Path destination) throws IOException {
-        Path root = destination.toAbsolutePath().normalize();
+    void untarGz(Path archive, Path destination) throws IOException {
+        Path root = destination.toRealPath();
         try (InputStream in = new GZIPInputStream(new BufferedInputStream(Files.newInputStream(archive)))) {
             String longName = null;
             int skippedLinks = 0;
+            int entries = 0;
+            long total = 0;
             Map<String, String> pax = Map.of();
             byte[] header = new byte[512];
             while (true) {
@@ -342,6 +557,7 @@ final class Installer {
                     if (in.readNBytes(header, 0, header.length) < header.length || isZeroBlock(header)) break;
                     throw new IOException("Malformed TAR archive: data after the end-of-archive marker");
                 }
+                if (++entries > MAX_ARCHIVE_ENTRIES) throw new IOException("TAR archive has too many entries");
                 String name = cString(header, 0, 100);
                 long mode = octal(header, 100, 8);
                 long size = octal(header, 124, 12);
@@ -352,9 +568,11 @@ final class Installer {
                     if (!prefix.isEmpty()) name = prefix + "/" + name;
                 }
                 if (type == 0) type = '0';
+                if (size < 0 || size > MAX_EXTRACT_BYTES) throw new IOException("TAR entry too large: " + name);
                 long padded = (size + 511) / 512 * 512;
 
                 if (type == 'L' || type == 'x' || type == 'g') {
+                    if (size > MAX_METADATA_BYTES) throw new IOException("TAR metadata entry too large: " + name);
                     byte[] data = readData(in, size, name);
                     in.skipNBytes(padded - size);
                     if (type == 'L') {
@@ -373,30 +591,49 @@ final class Installer {
                 linkName = pax.getOrDefault("linkpath", linkName);
                 pax = Map.of();
 
-                if (name.isEmpty()) throw new IOException("TAR entry without a name");
-                if (Path.of(name).isAbsolute()) throw new IOException("Unsafe TAR entry: " + name);
-                Path target = root.resolve(name).normalize();
+                if (name.isEmpty() || name.indexOf('\0') >= 0) throw new IOException("Unsafe TAR entry");
+                Path target;
+                try {
+                    if (Path.of(name).isAbsolute()) throw new IOException("Unsafe TAR entry: " + name);
+                    target = root.resolve(name).normalize();
+                } catch (java.nio.file.InvalidPathException e) {
+                    throw new IOException("Unsafe TAR entry: " + name, e);
+                }
                 if (!target.startsWith(root)) throw new IOException("Unsafe TAR entry: " + name);
 
                 switch (type) {
                     case '0' -> {
-                        Files.createDirectories(target.getParent());
+                        if (size > MAX_EXTRACT_BYTES - total) throw new IOException("TAR expands beyond " + MAX_EXTRACT_BYTES + " bytes");
+                        ensureParent(root, target);
+                        rejectSymlinkTarget(target, "TAR entry " + name);
                         try (OutputStream out = new BufferedOutputStream(Files.newOutputStream(target))) {
                             copyExactly(in, out, size, name);
                         }
+                        total += size;
                         applyMode(target, mode);
                         in.skipNBytes(padded - size);
                     }
                     case '5' -> {
+                        ensureParent(root, target);
+                        rejectSymlinkTarget(target, "TAR directory " + name);
                         Files.createDirectories(target);
                         in.skipNBytes(padded);
                     }
                     case '2' -> {
-                        Path link = Path.of(linkName);
-                        if (link.isAbsolute() || !target.getParent().resolve(link).normalize().startsWith(root)) {
+                        if (linkName.indexOf('\0') >= 0) throw new IOException("Unsafe TAR symbolic link: " + name);
+                        Path link;
+                        try {
+                            link = Path.of(linkName);
+                        } catch (java.nio.file.InvalidPathException e) {
+                            throw new IOException("Unsafe TAR symbolic link: " + name, e);
+                        }
+                        if (link.isAbsolute()) throw new IOException("Unsafe TAR symbolic link: " + name + " -> " + linkName);
+                        ensureParent(root, target);
+                        rejectSymlinkTarget(target, "TAR symbolic link " + name);
+                        Path resolved = target.getParent().toRealPath().resolve(link).normalize();
+                        if (!resolved.startsWith(root)) {
                             throw new IOException("Unsafe TAR symbolic link: " + name + " -> " + linkName);
                         }
-                        Files.createDirectories(target.getParent());
                         try {
                             Files.createSymbolicLink(target, link);
                         } catch (UnsupportedOperationException | IOException | SecurityException e) {
@@ -405,9 +642,16 @@ final class Installer {
                         in.skipNBytes(padded);
                     }
                     case '1' -> {
-                        Path existing = root.resolve(linkName).normalize();
-                        if (existing.startsWith(root) && Files.isRegularFile(existing)) {
-                            Files.createDirectories(target.getParent());
+                        if (linkName.indexOf('\0') >= 0) throw new IOException("Unsafe TAR hard link: " + name);
+                        Path existing;
+                        try {
+                            existing = root.resolve(linkName).normalize();
+                        } catch (java.nio.file.InvalidPathException e) {
+                            throw new IOException("Unsafe TAR hard link: " + name, e);
+                        }
+                        if (existing.startsWith(root) && Files.isRegularFile(existing, LinkOption.NOFOLLOW_LINKS)) {
+                            ensureParent(root, target);
+                            rejectSymlinkTarget(target, "TAR hard link " + name);
                             Files.copy(existing, target, StandardCopyOption.REPLACE_EXISTING);
                         }
                         in.skipNBytes(padded);
@@ -419,6 +663,28 @@ final class Installer {
                 log.accept(skippedLinks + " sembolik bağlantı bu dosya sisteminde oluşturulamadı ve atlandı.");
             }
         }
+    }
+
+    /**
+     * Ensures the target's parent exists and resolves (after following every symlink already in place) inside the
+     * extraction root. Writing through an attacker-planted symlink chain can then never escape the directory.
+     */
+    private static void ensureParent(Path root, Path target) throws IOException {
+        Path parent = target.getParent();
+        if (parent == null) throw new IOException("Unsafe path: " + target);
+        Path probe = parent;
+        while (probe != null && !Files.exists(probe, LinkOption.NOFOLLOW_LINKS)) probe = probe.getParent();
+        if (probe == null || !probe.toRealPath().startsWith(root)) {
+            throw new IOException("Unsafe path outside extraction root: " + target);
+        }
+        Files.createDirectories(parent);
+        if (!parent.toRealPath().startsWith(root)) {
+            throw new IOException("Unsafe path outside extraction root: " + target);
+        }
+    }
+
+    private static void rejectSymlinkTarget(Path target, String what) throws IOException {
+        if (Files.isSymbolicLink(target)) throw new IOException("Refusing to replace a symbolic link: " + what);
     }
 
     private static byte[] readData(InputStream in, long size, String name) throws IOException {

@@ -18,10 +18,12 @@ $env:JAVA_HOME='C:\Program Files\Java\jdk-25.0.4'
 .\gradlew.bat build --warning-mode all
 ```
 
+`build` also runs the unit tests (`core` and `installer`, JUnit 5).
+
 The one-file installer is produced at:
 
 ```text
-installer/build/libs/pulse-installer-0.1.0.jar
+installer/build/libs/pulse-installer-0.2.0.jar
 ```
 
 ## Install
@@ -29,7 +31,7 @@ installer/build/libs/pulse-installer-0.1.0.jar
 Run the installer with Java 17 or newer:
 
 ```powershell
-java -jar installer\build\libs\pulse-installer-0.1.0.jar
+java -jar installer\build\libs\pulse-installer-0.2.0.jar
 ```
 
 The installer:
@@ -37,24 +39,24 @@ The installer:
 1. creates an isolated `.minecraft/pulse` game directory;
 2. installs Pulse, its agent and Fabric API there;
 3. downloads and SHA-512-verifies the pinned JetBrains Runtime 25;
-4. downloads Fabric Loader 0.20.1's official 26.3 profile from Fabric Meta;
-5. adds **Pulse 26.3** to `launcher_profiles.json`, preserving other profiles and writing a `.pulse-backup` first.
+4. downloads Fabric Loader 0.20.1's official 26.3 profile from Fabric Meta (or reuses an already validated copy) and checks its fields, library hosts and JVM arguments;
+5. adds **Pulse 26.3** to `launcher_profiles.json`, preserving other profiles and writing `.pulse-backup` once, before the first Pulse change.
 
 Open the official launcher and select **Pulse 26.3**. Do not copy the agent into `mods/`.
 
 For an unattended or isolated installation:
 
 ```powershell
-java -jar installer\build\libs\pulse-installer-0.1.0.jar --cli --minecraft-dir C:\path\to\test-minecraft
+java -jar installer\build\libs\pulse-installer-0.2.0.jar --cli --minecraft-dir C:\path\to\test-minecraft
 ```
 
-`--runtime-archive C:\path\to\jbr.zip` can supply the pinned runtime archive offline; its SHA-512 is still enforced.
+`--runtime-archive C:\path\to\jbr.zip` supplies the pinned runtime archive locally; its SHA-512 is still enforced. A re-run reuses the installed runtime and a valid Fabric profile, so an already installed setup can be re-installed without network access. Running the installer with no arguments in a headless environment prints help instead of installing.
 
 ## Server
 
-Install Fabric Loader 0.20.1, Fabric API 0.169.0+26.3 and `pulse-core-0.1.0.jar` on the 26.3 server. Put the server's ordinary Fabric mods in `mods/` as usual. Pulse publishes their hashes and streams missing jars during configuration, before Fabric registry synchronization.
+Install Fabric Loader 0.20.1, Fabric API 0.169.0+26.3 and `pulse-core-0.2.0.jar` on the 26.3 server. Put the server's ordinary Fabric mods in `mods/` as usual. Pulse publishes their hashes and streams missing jars during configuration, before Fabric registry synchronization. Fabric API's own module jars are left out (the client installer provides the same Fabric API); other mods, including standalone libraries such as `fabric-language-kotlin`, are sent normally.
 
-The client shows the exact mod list and asks for consent. Mods are executable programs: accepting a server manifest is a trust decision. Accepted SHA-256 hashes are remembered per server in `.pulse/trust.json`; `pulse.autoTrust` exists only for automated tests.
+The client shows every mod the server wants (a scrollable list with id, name, version, size and SHA-256 prefix) and asks for consent. Mods are executable programs: accepting a server manifest is a trust decision. Before anything is loaded, each downloaded jar is re-checked against its SHA-256 and its `fabric.mod.json` id/version must match the manifest entry that was shown. Accepted SHA-256 hashes are remembered per **server address** (not its MOTD) in `.pulse/trust.json`, and only after a successful load; `pulse.autoTrust` exists only for automated tests. Waiting for files has a timeout (120 s by default, `-Dpulse.transferTimeoutMs`) and the loading screen can be cancelled with Esc.
 
 ## Verified in game
 
@@ -77,11 +79,16 @@ Leaving a server changes nothing. The **next** server's manifest decides:
 - mods it needs that were switched off earlier are switched back on from the cache, without running their initializers again (measured: 316 ms and 568 ms in two runs);
 - a vanilla server or singleplayer world switches every live mod off.
 
+Jar-in-jar libraries are tracked as children of the mod that bundles them: they stay, switch off and come back together with their parent. Switch-off and switch-on are transactional: if a class rebuild or listener removal fails, the mod stays in its previous state and the join is reported as failed instead of leaving a half-switched mod behind. A batch whose entrypoint or mixin setup fails is rolled back completely, so reconnecting retries it.
+
 A mod is switched off completely or not at all. It **stays on until restart** when:
 
 - it replaces an engine part (renderer plugins such as Sodium);
 - its mixins added fields to classes that are already loaded (Lithium and JEI in the test), because those fields cannot be taken away from a running class;
-- a mod that stays on depends on it (MezzConfig for JEI).
+- a mod that stays on depends on it (MezzConfig for JEI);
+- a target class was loaded after the mod's mixins arrived (Pulse has no earlier shape for it).
+
+`-Dpulse.keepStructuralMixins=false` opts into the experimental member-preserving switch-off: fields/methods added to classes Pulse itself rebuilt are kept in place while mixin behaviour is removed. Classes loaded later still keep their mod on until restart.
 
 Block, item and entity registry entries stay registered (unused) until restart. Two different versions of the same mod cannot be loaded in one session; switching versions needs a restart. `-Dpulse.switchOffOnLeave=true` switches mods off as soon as you leave; `-Dpulse.neverSwitchOff=true` keeps everything loaded.
 
@@ -91,11 +98,21 @@ This is a working prototype, not a claim of universal mod compatibility.
 
 - Only Minecraft 26.3 and Fabric are covered. The installer supports Windows, Linux and macOS (x64 and ARM); only Windows x64 was run in a real game.
 - Mixins that would add fields to an already loaded **enum** are not applied until restart (Lithium's and Sodium's `Direction` mixins in the test): redefining an enum with a new layout corrupts its constants.
-- Pulse initializes late-mixin static fields, and instance fields of registered objects (blocks, items, block entity types, …). Other objects created before a mixin arrived can still need individual adapters.
-- Very long loads can still exceed a server's configuration timeout.
+- Pulse initializes late-mixin static fields, and instance fields of known objects reachable from the registries and the client (blocks, items, block entity types, screens, renderers, …), including abstract mixins. Constructor hooks with primitive arguments, `@Inject(target = @Desc(...))`, captured locals and `<clinit>` injections are not replayed; other objects created before a mixin arrived can still need individual adapters.
+- Very long loads can still exceed a server's configuration timeout. Mod jars are capped at 64 MiB each; a larger jar is skipped by the server with a warning.
 - Forge/NeoForge and mods without a compatible 26.3 Fabric build are not covered. Supporting Forge/NeoForge would be a separate loader backend, not a small addition.
 
 `build` works with any JDK 25. The development client/server need JetBrains Runtime 25: point `org.gradle.java.installations.paths` at it in your user `~/.gradle/gradle.properties` (see the wiki's *Building from Source*). Run directories are local-only and git-ignored.
+
+## Changes in 0.2.0
+
+- Consent shows the full scrollable mod list with ids, versions, sizes and hash prefixes, titled by the real server address; trust is keyed by server address instead of the server-controlled MOTD, and is saved only after a successful load.
+- Downloaded jars are verified against the manifest twice (before caching and before loading) and their `fabric.mod.json` id/version must match the entry the player saw.
+- Payload decoding is bounded and file payloads are only decoded for files the client requested; a background transfer timeout and a Cancel button prevent stuck loading screens.
+- Jar-in-jar libraries are switched off and back on with their parent; dependency validation checks versions, `provides`, `conflicts`/`breaks`; failed loads roll back instead of staying half-registered.
+- Late mixin compatibility covers abstract mixins, `$self()` constructors and renamed fields; rebuilt classes keep earlier existing-object guards.
+- The installer has download watchdogs and size caps, link-safe archive extraction, validated/reused Fabric profiles, pristine backups, offline re-install reuse and a headless no-argument guard. Build metadata comes from `gradle.properties`.
+- Unit tests (JUnit 5) cover payload limits, trust storage, installer JSON/archive/profile logic and the late-mixin alias machinery.
 
 ## Documentation
 

@@ -13,14 +13,14 @@ Result: **BUILD SUCCESSFUL**, 20 tasks, no compiler or Gradle deprecation warnin
 
 ## Installer
 
-Artifact: `installer/build/libs/pulse-installer-0.1.0.jar`.
+Artifact: `installer/build/libs/pulse-installer-0.2.0.jar`.
 
 An isolated launcher directory was created at `build/installer-test/minecraft`. The CLI installer was run with the pinned local JBR archive. Assertions verified:
 
 - the pre-existing profile, selected profile and Unicode launcher settings were preserved;
 - the `pulse-26.3` profile points to `fabric-loader-0.20.1-26.3` and contains the enhanced-redefinition and agent JVM arguments;
 - the JBR, agent, Fabric API and Fabric profile JSON exist;
-- the installed core jar's SHA-256 equals `core/build/libs/pulse-core-0.1.0.jar`, including the latest compatibility code;
+- the installed core jar's SHA-256 equals `core/build/libs/pulse-core-0.2.0.jar`, including the latest compatibility code;
 - a second run reuses the installed runtime and succeeds;
 - a deliberately corrupt runtime archive is rejected by SHA-512 before a launcher profile is written.
 

@@ -16,10 +16,10 @@ $env:JAVA_HOME='C:\Program Files\Java\jdk-25.0.4'
 
 Artifacts:
 
-- installer: `installer/build/libs/pulse-installer-0.1.0.jar`;
-- core jar used by the tests: `core/build/libs/pulse-core-0.1.0.jar`.
+- installer: `installer/build/libs/pulse-installer-0.2.0.jar`;
+- core jar used by the tests: `core/build/libs/pulse-core-0.2.0.jar`.
 
-TESTING.md records **BUILD SUCCESSFUL**, 20 tasks and no compiler or Gradle deprecation warnings for this command.
+TESTING.md records **BUILD SUCCESSFUL** and no compiler or Gradle deprecation warnings for this command. `./gradlew test` runs the JUnit 5 unit tests in `core` and `installer` (also part of `build`); `./gradlew test --rerun-tasks` forces a fresh run.
 
 ## Modules
 
@@ -45,6 +45,8 @@ org.gradle.java.installations.paths=/path/to/jbr-25.0.4
 Useful harness switches for `runClient` (pass with `-PpulseArgs="..."`): `-Dpulse.test.dir=<dir>` (reports and screenshots), `-Dpulse.test.hops=host:port,...` (visit servers one after another in one process), `-Dpulse.test.quit=true`. `-Dpulse.autoTrust=true` skips the consent screen and exists only for automated tests.
 
 Game tests used Minecraft 26.3, Fabric Loader 0.20.1, Fabric API 0.169.0+26.3 and JetBrains Runtime 25.0.4 with `-XX:+AllowEnhancedClassRedefinition` and the Pulse agent.
+
+On a checkout from git, the wrapper is executable on Linux/macOS (mode 100755) and `./gradlew build` works directly. CI (`.github/workflows/ci.yml`) builds, runs the unit tests, uploads the jars and exercises the real installer on Linux x64/arm64, macOS arm64 and Windows x64.
 
 ## Test harness
 

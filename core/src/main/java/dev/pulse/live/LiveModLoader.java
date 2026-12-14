@@ -267,7 +267,8 @@ public final class LiveModLoader {
             // 5. entrypoints inside an open registry session
             if (lateRenderer) replaceIndigoRenderer();
             EventReplay replay = EventReplay.snapshot();
-            try (LatePictureInPicture pip = LatePictureInPicture.open(); LiveRegistries registries = LiveRegistries.open()) {
+            LatePictureInPicture pip = LatePictureInPicture.open();
+            try (LiveRegistries registries = LiveRegistries.open()) {
                 for (LiveMod mod : ordered) {
                     progress.accept("Initializing " + mod.name());
                     run(mod, "preLaunch", PreLaunchEntrypoint.class, PreLaunchEntrypoint::onPreLaunch);
@@ -279,6 +280,8 @@ public final class LiveModLoader {
                     }
                 }
                 registered = registries.added();
+            } finally {
+                pip.close();
             }
             for (LiveMod mod : ordered) errors.addAll(mod.errors);
             if (errors.isEmpty()) replay.replayNewListeners(errors);
@@ -320,7 +323,7 @@ public final class LiveModLoader {
     }
 
     /** Parses one class-tweaker line and returns the target class name, or null for headers/comments. */
-    private static String tweakerTarget(String line) {
+    static String tweakerTarget(String line) {
         String trimmed = line.trim();
         if (trimmed.isEmpty() || trimmed.startsWith("#")) return null;
         String[] parts = trimmed.split("\\s+");
@@ -534,6 +537,14 @@ public final class LiveModLoader {
         for (ModDependency dep : mod.metadata.getDependencies()) {
             if (dep.getKind() != ModDependency.Kind.DEPENDS) continue;
             LiveMod d = batch.get(dep.getModId());
+            if (d == null) {
+                for (LiveMod candidate : batch.values()) {
+                    if (candidate.metadata.getProvides().contains(dep.getModId())) {
+                        d = candidate;
+                        break;
+                    }
+                }
+            }
             if (d != null) visit(d, batch, done, visiting, out);
         }
         visiting.remove(mod.id());

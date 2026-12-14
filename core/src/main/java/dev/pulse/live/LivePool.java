@@ -15,20 +15,66 @@ import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * The objects of the running game that a late mixin may meet: everything reachable from the registries and from
  * the client singleton (screens, GUI, renderers, options, …). Objects created before a mixin arrived never ran its
  * field initializers or constructor injections; this pool is where Pulse finds them to catch up.
+ *
+ * <p>The walk is bounded by the number of objects polled (not just retained) and caches the reflected field list
+ * per class, so repeated loads are cheaper and a huge graph cannot run away. Window events are pumped during long
+ * walks so the operating system never marks the game unresponsive.
  */
 final class LivePool {
     private static final int LIMIT = 400_000;
+    private static final int MAX_PER_CONTAINER = 100_000;
+    private static final int PUMP_EVERY = 2048;
+
+    private static final ClassValue<Field[]> INSTANCE_FIELDS = new ClassValue<>() {
+        @Override
+        protected Field[] computeValue(Class<?> type) {
+            return accessibleFields(type, false);
+        }
+    };
+    private static final ClassValue<Field[]> STATIC_FIELDS = new ClassValue<>() {
+        @Override
+        protected Field[] computeValue(Class<?> type) {
+            return accessibleFields(type, true);
+        }
+    };
 
     private final Set<Object> seen = Collections.newSetFromMap(new IdentityHashMap<>());
     private final List<Object> objects = new ArrayList<>();
 
     private LivePool() {
+    }
+
+    /** Test hook: a pool that only contains the given objects. */
+    static LivePool containing(Object value) {
+        LivePool pool = new LivePool();
+        pool.objects.add(value);
+        return pool;
+    }
+
+    private static Field[] accessibleFields(Class<?> type, boolean statics) {
+        List<Field> out = new ArrayList<>();
+        try {
+            for (Field field : type.getDeclaredFields()) {
+                if (field.getType().isPrimitive()) continue;
+                if (Modifier.isStatic(field.getModifiers()) != statics) continue;
+                try {
+                    if (field.trySetAccessible()) out.add(field);
+                } catch (RuntimeException ignored) {
+                    // module not opened; leave this field alone
+                }
+            }
+        } catch (Throwable ignored) {
+            // synthetic or hidden class
+        }
+        return out.toArray(Field[]::new);
     }
 
     static LivePool collect() {
@@ -51,7 +97,9 @@ final class LivePool {
             // dedicated server: no client singleton
         }
         Set<Class<?>> staticsDone = new HashSet<>();
-        while (!queue.isEmpty() && pool.objects.size() < LIMIT) {
+        int polled = 0;
+        while (!queue.isEmpty() && polled < LIMIT) {
+            if ((polled++ & (PUMP_EVERY - 1)) == 0) LivePump.tick();
             Object o = queue.poll();
             if (o == null || !pool.seen.add(o)) continue;
             Class<?> c = o.getClass();
@@ -59,18 +107,35 @@ final class LivePool {
             pool.objects.add(o);
             if (c.isArray()) {
                 if (!c.getComponentType().isPrimitive()) {
-                    int n = Array.getLength(o);
-                    for (int i = 0; i < n; i++) queue.add(Array.get(o, i));
+                    int n = Math.min(Array.getLength(o), MAX_PER_CONTAINER);
+                    for (int i = 0; i < n; i++) {
+                        Object value = Array.get(o, i);
+                        if (value != null) queue.add(value);
+                    }
                 }
                 continue;
             }
             if (c.getClassLoader() != knot) {
-                // JDK containers: walk their contents, not their internals.
+                // JDK wrappers and containers: walk their contents, not their internals.
                 try {
-                    if (o instanceof Collection<?> col) queue.addAll(new ArrayList<>(col));
-                    else if (o instanceof Map<?, ?> map) {
-                        queue.addAll(new ArrayList<>(map.keySet()));
-                        queue.addAll(new ArrayList<>(map.values()));
+                    if (o instanceof Optional<?> optional) {
+                        optional.ifPresent(queue::add);
+                    } else if (o instanceof AtomicReference<?> ref) {
+                        Object value = ref.get();
+                        if (value != null) queue.add(value);
+                    } else if (o instanceof Collection<?> col) {
+                        int added = 0;
+                        for (Object value : col) {
+                            queue.add(value);
+                            if (++added >= MAX_PER_CONTAINER) break;
+                        }
+                    } else if (o instanceof Map<?, ?> map) {
+                        int added = 0;
+                        for (Map.Entry<?, ?> entry : map.entrySet()) {
+                            queue.add(entry.getKey());
+                            queue.add(entry.getValue());
+                            if (++added >= MAX_PER_CONTAINER) break;
+                        }
                     }
                 } catch (Throwable ignored) {
                     // concurrently modified or unusual container
@@ -78,20 +143,20 @@ final class LivePool {
                 continue;
             }
             for (Class<?> k = c; k != null && k != Object.class; k = k.getSuperclass()) {
-                boolean statics = staticsDone.add(k);
-                Field[] fields;
-                try {
-                    fields = k.getDeclaredFields();
-                } catch (Throwable t) {
-                    continue;
+                if (staticsDone.add(k)) {
+                    for (Field f : STATIC_FIELDS.get(k)) {
+                        try {
+                            Object value = f.get(null);
+                            if (value != null) queue.add(value);
+                        } catch (Throwable ignored) {
+                            // not initialized or inaccessible
+                        }
+                    }
                 }
-                for (Field f : fields) {
-                    if (f.getType().isPrimitive()) continue;
-                    boolean isStatic = Modifier.isStatic(f.getModifiers());
-                    if (isStatic && !statics) continue;
+                for (Field f : INSTANCE_FIELDS.get(k)) {
                     try {
-                        f.setAccessible(true);
-                        queue.add(f.get(isStatic ? null : o));
+                        Object value = f.get(o);
+                        if (value != null) queue.add(value);
                     } catch (Throwable ignored) {
                         // inaccessible or not yet initialized
                     }
@@ -99,7 +164,7 @@ final class LivePool {
             }
         }
         PulseLog.LOG.info("Live object pool: {} objects in {} ms{}", pool.objects.size(),
-                (System.nanoTime() - start) / 1_000_000, pool.objects.size() >= LIMIT ? " (limit reached)" : "");
+                (System.nanoTime() - start) / 1_000_000, polled >= LIMIT ? " (limit reached)" : "");
         return pool;
     }
 
@@ -108,7 +173,10 @@ final class LivePool {
         String n = c.getName();
         return n.startsWith("java.lang.ref.") || n.startsWith("java.lang.invoke.") || n.startsWith("java.lang.reflect.")
                 || n.startsWith("jdk.") || n.startsWith("sun.") || n.startsWith("io.netty.") || n.startsWith("org.lwjgl.")
-                || n.startsWith("java.util.concurrent.locks.") || n.startsWith("java.lang.String");
+                || n.startsWith("java.util.concurrent.locks.") || n.startsWith("java.lang.String")
+                || n.equals("java.lang.Integer") || n.equals("java.lang.Long") || n.equals("java.lang.Short")
+                || n.equals("java.lang.Byte") || n.equals("java.lang.Character") || n.equals("java.lang.Boolean")
+                || n.equals("java.lang.Float") || n.equals("java.lang.Double");
     }
 
     List<Object> instancesOf(Class<?> type) {

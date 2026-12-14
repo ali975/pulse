@@ -52,13 +52,24 @@ final class TestHarness {
     private static List<String> hops = List.of();
     private static int hop;
     private static int leftTicks = -1;
+    private static boolean initialized;
+    private static boolean joinFailed;
+    private static int failedTicks;
 
     private TestHarness() {
+    }
+
+    /** A configuration-phase rejection never fires JOIN; let automated runs still exit and be classified. */
+    static void notifyJoinFailed() {
+        if (!initialized) return;
+        joinFailed = true;
+        failedTicks = 0;
     }
 
     static void init() {
         String dir = System.getProperty("pulse.test.dir");
         if (dir == null) return;
+        initialized = true;
         out = Path.of(dir);
         int wait = Integer.getInteger("pulse.test.ticks", 120);
         boolean quit = Boolean.getBoolean("pulse.test.quit");
@@ -68,7 +79,10 @@ final class TestHarness {
         String hopList = System.getProperty("pulse.test.hops", "");
         if (!hopList.isBlank()) hops = List.of(hopList.split(","));
 
-        ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> joinedTicks = 0);
+        ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> {
+            joinedTicks = 0;
+            joinFailed = false;
+        });
         ClientTickEvents.END_CLIENT_TICK.register(mc -> {
             if (consent && mc.gui.overlay() == null && mc.gui.screen() instanceof ConsentScreen screen) {
                 consentTicks++;
@@ -110,7 +124,13 @@ final class TestHarness {
                             net.minecraft.client.multiplayer.resolver.ServerAddress.parseString(address), data, false, null);
                 }
             }
-            if (joinedTicks < 0) return;
+            if (joinedTicks < 0) {
+                if (joinFailed && Boolean.getBoolean("pulse.test.quit") && ++failedTicks == 60) {
+                    PulseLog.LOG.info("[test] join failed during configuration; quitting for the test harness");
+                    mc.stop();
+                }
+                return;
+            }
             joinedTicks++;
             if (inventory && joinedTicks == wait - 20 && mc.player != null) {
                 mc.gui.setScreen(new InventoryScreen(mc.player));

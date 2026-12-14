@@ -28,8 +28,14 @@ public final class PulseInstaller {
     }
 
     public static void main(String[] args) {
-        if (args.length == 0 && !java.awt.GraphicsEnvironment.isHeadless()) {
-            SwingUtilities.invokeLater(PulseInstaller::showUi);
+        if (args.length == 0) {
+            if (!java.awt.GraphicsEnvironment.isHeadless()) {
+                SwingUtilities.invokeLater(PulseInstaller::showUi);
+                return;
+            }
+            System.err.println("Grafik arayüz bulunamadı. Sessiz kurulum için --cli kullanın.");
+            printHelp();
+            System.exit(2);
             return;
         }
         try {
@@ -80,9 +86,10 @@ public final class PulseInstaller {
     }
 
     private static void printHelp() {
-        System.out.println("Pulse Installer 0.1.0 — resmî Minecraft launcher profili kurar");
-        System.out.println("  java -jar pulse-installer-0.1.0.jar --cli [--minecraft-dir YOL] [--runtime-archive JBR-ARŞİVİ] [--platform ID]");
-        System.out.println("  --runtime-archive yalnızca çevrimdışı kurulum/test içindir; SHA-512 yine doğrulanır.");
+        System.out.println("Pulse Installer " + Installer.INSTALLER_VERSION + " — resmî Minecraft launcher profili kurar");
+        System.out.println("  java -jar pulse-installer-" + Installer.INSTALLER_VERSION
+                + ".jar --cli [--minecraft-dir YOL] [--runtime-archive JBR-ARŞİVİ] [--platform ID]");
+        System.out.println("  --runtime-archive yerel bir JBR arşivi kullanır; SHA-512 yine doğrulanır.");
         System.out.println("  --platform yalnızca test için: başka bir platformun runtime'ını kur.");
     }
 
@@ -103,7 +110,7 @@ public final class PulseInstaller {
         } catch (Exception ignored) {
             // The default Swing look and feel is sufficient.
         }
-        JFrame frame = new JFrame("Pulse 26.3 Kurucusu");
+        JFrame frame = new JFrame("Pulse " + Installer.MINECRAFT_VERSION + " Kurucusu");
         frame.setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
         frame.setMinimumSize(new Dimension(680, 470));
 

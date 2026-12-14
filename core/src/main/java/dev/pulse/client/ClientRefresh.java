@@ -107,13 +107,13 @@ final class ClientRefresh {
     /** Replays JEI's own constructor-time resource-listener event on the already-created Minecraft object. */
     private static void initializeJeiLifecycle(Minecraft mc) throws ReflectiveOperationException {
         if (LiveModLoader.loadedById("jei") == null || jeiInitialized) return;
-        jeiInitialized = true; // JEI's listener lives on after a switch-off; registering it twice throws
         Object event = Reflect.getStatic(Reflect.type("mezz.jei.fabric.events.JeiLifecycleEvents"),
                 "REGISTER_RESOURCE_RELOAD_LISTENER");
         Object listener = event.getClass().getMethod("invoker").invoke(event);
         Class<?> type = Reflect.type("mezz.jei.fabric.events.JeiLifecycleEvents$RegisterResourceReloadListener");
         type.getMethod("registerResourceReloadListener", ReloadableResourceManager.class, TextureManager.class)
                 .invoke(listener, Reflect.get(mc, "resourceManager"), Reflect.get(mc, "textureManager"));
+        jeiInitialized = true; // JEI's listener lives on after a switch-off; registering it twice throws
         PulseLog.LOG.info("Replayed JEI's resource-listener registration on the existing Minecraft object");
     }
 

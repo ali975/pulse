@@ -16,6 +16,13 @@ subprojects {
         extensions.configure<JavaPluginExtension> {
             toolchain.languageVersion.set(JavaLanguageVersion.of(25))
         }
+        dependencies {
+            add("testImplementation", "org.junit.jupiter:junit-jupiter:5.13.4")
+            add("testRuntimeOnly", "org.junit.platform:junit-platform-launcher:1.13.4")
+        }
+        tasks.withType<Test>().configureEach {
+            useJUnitPlatform()
+        }
         tasks.withType<JavaCompile>().configureEach {
             options.encoding = "UTF-8"
             options.release.set(25)

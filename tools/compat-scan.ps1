@@ -71,13 +71,20 @@ function Get-DeclaredDepends([string] $jar) {
 # Mod plus required dependencies (Fabric API is already on server and client).
 function Resolve-Jars([string] $slug) {
     $seen = @{}; $jars = [System.Collections.Generic.List[string]]::new(); $names = [System.Collections.Generic.List[string]]::new()
+    $warnings = [System.Collections.Generic.List[string]]::new()
     $queue = [System.Collections.Generic.Queue[string]]::new(); $queue.Enqueue($slug)
     while ($queue.Count -gt 0) {
         $p = $queue.Dequeue()
         if ($seen.ContainsKey($p)) { continue }
         $seen[$p] = $true
         $v = Get-LatestVersion $p
-        if (-not $v) { throw "no $GameVersion Fabric version of '$p'" }
+        if (-not $v) {
+            if ($p -eq $slug) { throw "no $GameVersion Fabric version of '$slug'" }
+            # Cross-loader Modrinth metadata can point at a Forge-only project; leave the server to report a real
+            # missing Fabric dependency instead of aborting the whole scan row.
+            $warnings.Add("no Fabric $GameVersion build for dependency '$p'")
+            continue
+        }
         if ($seen.ContainsKey($v.project_id) -and $p -ne $v.project_id) { continue }
         $seen[$v.project_id] = $true
         $label = if ($p -eq $slug) { $p } else { (Invoke-RestMethod -Headers $headers "https://api.modrinth.com/v2/project/$($v.project_id)").slug }
@@ -88,16 +95,28 @@ function Resolve-Jars([string] $slug) {
         }
         # Modrinth's dependency list is sometimes incomplete; the jar's own fabric.mod.json is authoritative.
         foreach ($id in (Get-DeclaredDepends $jar)) {
-            if ($id -in 'minecraft', 'java', 'fabricloader', 'fabric-api', 'fabric', 'pulse' -or $id -like 'fabric-*-v*') { continue }
+            if ($id -in 'minecraft', 'java', 'fabricloader', 'fabric-api', 'fabric', 'pulse') { continue }
             if ($knownSlugs.ContainsKey($id)) { $queue.Enqueue($knownSlugs[$id]) }
+            elseif ($id -notlike 'fabric-*-v*') { $queue.Enqueue($id) }
         }
     }
-    return @{ Jars = $jars; Names = $names }
+    return @{ Jars = $jars; Names = $names; Warnings = $warnings }
 }
 
 function Stop-Matching([string] $pattern) {
     Get-CimInstance Win32_Process -Filter "Name='java.exe'" | Where-Object { $_.CommandLine -match $pattern } |
         ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+}
+
+function Write-ResultsMarkdown($rows, [string] $path) {
+    $md = @('| Mod | Result | Details |', '|---|---|---|')
+    foreach ($r in $rows) {
+        $detail = [string]$r.detail
+        $detail = ($detail -replace '\|', '/')
+        if ($detail.Length -gt 160) { $detail = $detail.Substring(0, 160) }
+        $md += "| $($r.mods) | $($r.status) | $detail |"
+    }
+    $md | Set-Content $path -Encoding utf8
 }
 
 function Wait-Log([string] $log, [string] $pattern, [int] $seconds) {
@@ -114,18 +133,45 @@ function Wait-Log([string] $log, [string] $pattern, [int] $seconds) {
 
 $gradle = if ($IsWindows -or $env:OS -eq 'Windows_NT') { '.\gradlew.bat' } else { './gradlew' }
 $Slugs = @($Slugs | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+# Keep results from earlier invocations (merging by slug) instead of silently replacing them.
+$resultsPath = Join-Path $outDir 'results.json'
 $results = @()
+if (Test-Path $resultsPath) {
+    try { $existing = Get-Content $resultsPath -Raw | ConvertFrom-Json; if ($existing) { $results = @($existing) } } catch { }
+}
+
+# Make sure the scan server listens on the requested port and accepts the dev client even on a fresh checkout.
+$propsPath = Join-Path $serverDir 'server.properties'
+$props = [ordered]@{}
+if (Test-Path $propsPath) {
+    foreach ($line in Get-Content $propsPath) {
+        if ($line -match '^\s*([^#=]+)=(.*)$') { $props[$Matches[1].Trim()] = $Matches[2] }
+    }
+}
+$props['server-port'] = "$Port"
+$props['online-mode'] = 'false'
+$props['level-type'] = 'minecraft\:flat'
+$props['motd'] = 'Pulse Scan Server'
+if (-not $props.Contains('max-players')) { $props['max-players'] = '4' }
+if (-not $props.Contains('view-distance')) { $props['view-distance'] = '4' }
+$props.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" } | Set-Content -Path $propsPath -Encoding ascii
+
 foreach ($slug in $Slugs) {
     $dir = Join-Path $outDir $slug
     if (Test-Path $dir) { Remove-Item $dir -Recurse -Force }
     New-Item -ItemType Directory $dir | Out-Null
-    $row = [ordered]@{ slug = $slug; mods = ''; status = ''; detail = ''; load = ''; screenshot = '' }
+    $row = [ordered]@{ slug = $slug; mods = $slug; status = ''; detail = ''; load = ''; screenshot = '' }
     Write-Host "== $slug"
     try {
         $set = Resolve-Jars $slug
         $row.mods = ($set.Names -join '; ')
         Get-ChildItem (Join-Path $serverDir 'mods') -Filter *.jar | Remove-Item -Force
         $set.Jars | ForEach-Object { Copy-Item $_ (Join-Path $serverDir 'mods') }
+        # Fresh world and config per mod so one mod's world rules, registries or configs cannot leak into the next.
+        foreach ($sub in 'world', 'config') {
+            $p = Join-Path $serverDir $sub
+            if (Test-Path $p) { Remove-Item $p -Recurse -Force }
+        }
 
         $serverLog = Join-Path $dir 'server.log'
         Start-Process -WindowStyle Hidden powershell -ArgumentList '-NoProfile', '-Command',
@@ -147,29 +193,31 @@ foreach ($slug in $Slugs) {
         $end = Wait-Log $clientLog 'BUILD SUCCESSFUL|BUILD FAILED|fatal error' $ClientTimeoutSec
         Start-Sleep 2
         $result = Select-String -Path $clientLog -Pattern '\[test\] result: (.*)' -ErrorAction SilentlyContinue | Select-Object -First 1
+        $joinFailed = Select-String -Path $clientLog -Pattern 'Join content FAILED: (.*)' -ErrorAction SilentlyContinue | Select-Object -First 1
         $crash = Select-String -Path $clientLog -Pattern 'Crash report|fatal error|Reported exception|Unreported exception' -ErrorAction SilentlyContinue | Select-Object -First 1
         $cause = Select-String -Path $clientLog -Pattern '^Caused by: |^\S*Exception: ' -ErrorAction SilentlyContinue | Select-Object -First 1
         $shot = Get-ChildItem (Join-Path $dir 'client/screenshots') -Filter 'shot-join.png' -ErrorAction SilentlyContinue | Select-Object -First 1
         if ($shot) { $row.screenshot = $shot.FullName.Substring($root.Length + 1) }
         if ($result) { $row.load = $result.Matches[0].Groups[1].Value }
         if (-not $end) { $row.status = 'FAIL'; $row.detail = 'client timed out' }
+        elseif ($joinFailed) { $row.status = 'FAIL'; $row.detail = ('clean rejection: ' + $joinFailed.Matches[0].Groups[1].Value.Trim()) }
         elseif ($crash) { $row.status = 'FAIL'; $row.detail = $crash.Line.Trim() }
         elseif (-not $result) { $row.status = 'FAIL'; $row.detail = 'no join result' }
         elseif ($row.load -notmatch '^ok: ' -or $row.load -match '[1-9]\d* errors') { $row.status = 'PARTIAL'; $row.detail = $row.load }
         else { $row.status = 'OK' }
-        if ($row.status -ne 'OK' -and $cause) { $row.detail += ' | ' + $cause.Line.Trim() }
+        if ($row.status -ne 'OK' -and -not $joinFailed -and $cause) { $row.detail += ' | ' + $cause.Line.Trim() }
+        if ($set.Warnings -and $set.Warnings.Count -gt 0) { $row.detail += ' | ' + ($set.Warnings -join '; ') }
     } catch {
         $row.status = 'SCAN-ERROR'; $row.detail = $_.Exception.Message
     } finally {
         Stop-Matching ([regex]::Escape(($dir -replace '\\', '/')))
         Stop-Matching 'run-server-scan|runServerScan'
         Start-Sleep 3
-        $results += [pscustomobject]$row
+        $results = @($results | Where-Object { $_.slug -ne $row.slug }) + [pscustomobject]$row
         Write-Host "   $($row.status) $($row.detail)"
-        $results | ConvertTo-Json -Depth 3 | Set-Content (Join-Path $outDir 'results.json') -Encoding utf8
+        $results | ConvertTo-Json -Depth 3 | Set-Content $resultsPath -Encoding utf8
+        Write-ResultsMarkdown $results (Join-Path $outDir 'results.md')
     }
 }
-$md = @('| Mod | Result | Details |', '|---|---|---|')
-foreach ($r in $results) { $md += "| $($r.mods) | $($r.status) | $(($r.detail -replace '\|', '/').Substring(0, [Math]::Min(160, $r.detail.Length))) |" }
-$md | Set-Content (Join-Path $outDir 'results.md') -Encoding utf8
+Write-ResultsMarkdown $results (Join-Path $outDir 'results.md')
 $results | Format-Table slug, status -AutoSize

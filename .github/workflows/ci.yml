@@ -29,8 +29,8 @@ jobs:
             core/build/libs/pulse-core-*.jar
           if-no-files-found: error
 
-  # Runs the real installer on each platform: downloads the pinned JetBrains Runtime,
-  # checks its SHA-512, writes the launcher profile and starts the installed runtime.
+  # Runs the real installer on the main supported platforms (Linux x64/arm64, macOS arm64, Windows x64):
+  # downloads the pinned JetBrains Runtime, checks its SHA-512, writes the launcher profile and starts the installed runtime.
   installer:
     needs: build
     strategy:

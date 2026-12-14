@@ -1,0 +1,45 @@
+package dev.pulse.client;
+
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+class TrustStoreTest {
+    @TempDir
+    Path temp;
+
+    private static final String HASH_A = "a".repeat(64);
+    private static final String HASH_B = "b".repeat(64);
+
+    @Test
+    void trustIsPerServerAndPersists() {
+        Path file = temp.resolve("trust.json");
+        TrustStore store = new TrustStore(file);
+        assertFalse(store.isTrusted("server:example.com:25565", List.of(HASH_A)));
+        store.trust("server:example.com:25565", List.of(HASH_A));
+        assertTrue(store.isTrusted("server:example.com:25565", List.of(HASH_A)));
+        assertTrue(store.isTrusted("server:example.com:25565", List.of())); // containsAll on empty
+        assertFalse(store.isTrusted("server:other.example:25565", List.of(HASH_A)));
+        assertFalse(store.isTrusted("server:example.com:25565", List.of(HASH_B)));
+
+        TrustStore reloaded = new TrustStore(file);
+        assertTrue(reloaded.isTrusted("server:example.com:25565", List.of(HASH_A)));
+        assertFalse(reloaded.isTrusted("server:example.com:25565", List.of(HASH_B)));
+    }
+
+    @Test
+    void corruptTrustFileFailsSafeToEmpty() throws Exception {
+        Path file = temp.resolve("trust.json");
+        Files.writeString(file, "{ this is not json");
+        TrustStore store = new TrustStore(file);
+        assertFalse(store.isTrusted("server:x:1", List.of(HASH_A)));
+        store.trust("server:x:1", List.of(HASH_A));
+        assertTrue(new TrustStore(file).isTrusted("server:x:1", List.of(HASH_A)));
+    }
+}

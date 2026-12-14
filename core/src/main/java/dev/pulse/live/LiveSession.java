@@ -306,7 +306,7 @@ public final class LiveSession {
         list.forEach(m -> handles.addAll(m.mixinHandles));
         if (!handles.isEmpty()) {
             try {
-                errors.addAll(LiveMixins.toggle(handles, false).errors());
+                errors.addAll(LiveMixins.toggle(handles, false, true).errors());
             } catch (Throwable t) {
                 errors.add("rolling back mixins failed: " + LiveMixins.describe(t));
             }

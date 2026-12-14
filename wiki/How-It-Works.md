@@ -5,8 +5,8 @@ Pulse loads server mods during Minecraft's configuration phase. The client is al
 ## Join flow
 
 1. **Manifest.** During the configuration phase, the server publishes a manifest of its ordinary Fabric mods and their SHA-256 hashes.
-2. **Consent.** The client shows the exact mod list. Nothing is downloaded or loaded until the player accepts.
-3. **Download and verification.** Missing jars are streamed from the server. Each jar is checked against the SHA-256 in the manifest before it is accepted. Accepted files go into the local cache.
+2. **Consent.** The client shows the full mod list as a scrollable page (mod id, name, version, size and a SHA-256 prefix), titled by the server's address. Nothing is downloaded or loaded until the player accepts.
+3. **Download and verification.** Missing jars are streamed from the server. Each jar is checked against the SHA-256 in the manifest before it is accepted, and again right before loading together with its `fabric.mod.json` id/version (which must match the manifest entry the player approved). Accepted files go into the local cache. A server can only send files the client requested, up to the declared size; waiting has a timeout (120 s by default) and can be cancelled.
 4. **Live load.** Pulse creates live mod containers, registers the mods' mixin configurations and rebuilds classes that are already loaded. Mod entrypoints run, registries receive new entries, and late key mappings are added.
 5. **Resource reload.** A client resource reload makes the new textures and other assets visible.
 6. **Join.** The manifest and jar transfer happen during the configuration phase, before Fabric registry synchronization. The normal join then completes and the player enters the world.
@@ -45,11 +45,14 @@ Leaving a server changes nothing. The next server's manifest decides:
 - mods it needs that were switched off earlier are switched back on from the cache, without running their initializers again (measured: 316 ms and 568 ms in two runs);
 - a vanilla server or singleplayer world switches every live mod off.
 
-Switch-off is all-or-nothing per mod. A mod stays on until restart when:
+Switch-off is all-or-nothing per mod, and it is transactional: if a rebuild or listener change fails, the mod stays in its previous state and the join fails with an error. Jar-in-jar libraries belong to their parent mod and move together with it. A mod stays on until restart when:
 
 - it replaces an engine part (renderer plugins such as Sodium);
 - its mixins added fields to classes that are already loaded (Lithium and JEI in the test), because those fields cannot be taken away from a running class;
-- a mod that stays on depends on it (MezzConfig for JEI).
+- a mod that stays on depends on it (MezzConfig for JEI);
+- a target class loaded after the mod's mixins arrived.
+
+`-Dpulse.keepStructuralMixins=false` opts into the experimental keepShape path: classes Pulse itself rebuilt keep the members their switched-off mixins added, so those mods can be switched off; classes loaded later still keep their mod on.
 
 Block, item and entity registry entries stay registered but unused until restart. Two different versions of the same mod cannot be loaded in one session; switching versions needs a restart.
 
@@ -57,6 +60,6 @@ Block, item and entity registry entries stay registered but unused until restart
 
 ## Keepalive
 
-On 2026-12-11 the eight-mod first join had a live load of 2.965 s (4.236 s total), and the connection stayed open. Keepalive replies are sent from the network thread during the load. The window also keeps processing events during a load, so Windows no longer marks the game "Not responding".
+On 2026-12-11 the eight-mod first join had a live load of 2.965 s (4.236 s total), and the connection stayed open. Keepalive replies are sent from the network thread during the load. The window also keeps processing events during a load, so Windows no longer marks the game "Not responding". Waiting for files has a 120 s inactivity timeout (`-Dpulse.transferTimeoutMs`); the loading screen can be cancelled with Esc or its Cancel button.
 
 Long loads can still exceed a server's configuration timeout. That limitation remains, and the 2026-12-11 result is not a guarantee for larger sets.

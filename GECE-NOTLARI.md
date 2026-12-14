@@ -1,0 +1,118 @@
+# Pulse 0.2.0 — gece çalışma notları (2026-12-15)
+
+Bu dosya gece boyunca yapılan işin özeti ve kalan işlerin listesidir.
+Çalışma dalı: `overnight/pulse-0.2.0` (öntanımlı `main` değil). Herkese açık `origin` deposuna
+dokunulmadı. Özel yedek: `https://github.com/ali975/pulse-backup` (`backup` remote'u, özel repo);
+15 dakikada bir çalışan yedekleme döngüsü değişiklikleri bu dala commit + push eder.
+
+## Analiz
+
+8 okuyucu ajan + 16 doğrulayıcı + 1 eksik-tarama ajanı (26 ajan) Pulse'ı inceledi ve 95 ham bulgudan
+92 doğrulanmış/plausible sonuç üretti (18 yüksek, 47 orta, 26 düşük, 1 bilgi; 3 refuted).
+Birleşik rapor çalışma kopyasında: `build/overnight/merged_findings.md` (gitignore'da).
+
+## Yapılan düzeltmeler
+
+### Ağ / protokol / rıza / güven
+- **TrustStore anahtarı:** `JoinFlow.serverKey()` artık sunucunun MOTD'sini değil, yapılandırma
+  paket dinleyicisinden okunan gerçek `ServerData` adresini kullanıyor (`server:<host>:<port>`,
+  Realms/LAN önekleriyle; `ServerData` yoksa bağlantının uzak soket adresi). MOTD yalnızca bilgi amaçlı
+  gösteriliyor. `JoinFlow.ServerIdentity` bunu taşıyor; `PulseClient` manifest alıcısında yakalıyor.
+- **Rıza ekranı:** tüm modlar listelenir, fare tekeri / PageUp-PageDown / Home-End ile kaydırılır; her
+  satırda mod id'si, adı, sürümü, boyutu ve SHA-256 öneki gösterilir; kesilme yok. Başlık sunucu adresi.
+- **Jar-meta doğrulama:** indirilen her jar `loadAll` aşamasında yeniden hash'lenir ve
+  `fabric.mod.json` içindeki id/sürüm manifestle karşılaştırılır; uyuşmazlık yüklemeyi reddeder.
+  Trust yalnızca başarılı yüklemeden sonra yazılır; reddedilen/başarısız jar güvenilir işaretlenmez.
+- **Payload sınırları:** `Manifest`/`Request` içindeki dışarıdan gelen VarInt sayıları ve sha256/id
+  biçimleri sınırlarla doğrulanır; `ArrayList` önyüklemesi sınırlandı. `FileData` yalnızca istemcinin
+  beklediği dosyalar ve o dosyanın beyan edilen boyutu kadar çözülür (`PulseTransferGuard`), ayrıca
+  Fabric'in paylaşılan `allowPayloadDecode` yüklemi ile rıza/istek öncesi büyük payload'lar
+  çözülmeden reddedilir. `MAX_FILE` 256 MiB → 64 MiB. `Result` mesajı 4096 karaktere kırpılır.
+- **İstemci akışı:** yinelenen manifest yok sayılır (ekran/onay takası engellendi); bağlantı kesilmesi
+  ve yeni bağlantı başlangıcında akış iptal edilir (`mc.execute` kuyruğundaki bayat görevler);
+  dosya bekleme zaman aşımı (`pulse.transferTimeoutMs`, varsayılan 120 sn), iptal edilebilir
+  `LoadingScreen` (Esc/Cancel); sonuç gönderimi kapalı oturumda patlamaz; başarısız sonrası sunucu
+  bağlantıyı kapatmazsa 5 sn içinde yerel bağlantı kesilir; indirme/kaydetme hataları sunucuya
+  yerel yol sızdırmaz; sürüm çakışması mesajı sunucuya sürüm numarası göndermez.
+- **Sunucu:** `fabric-*` öneki yerine yalnızca gerçek Fabric API modülleri (Fabric API jar'ının
+  içindeki `META-INF/jars` + `getContainedMods`) hariç tutulur → `fabric-language-kotlin` artık
+  gönderilir. Sunucu jar boyutları `MAX_FILE` ile sınırlanır. Request işleyicisi: yalnızca manifestte
+  duyurulan sha'lar, tekilleştirme, bağlantı başına tek gönderim, 64 MiB sınırı; dosya okuma/ paketleme
+  Netty olay döngüsünden sanal iş parçacığı havuzuna taşındı. `completeTask` sunucu thread'inde
+  çağrılır. LAN'a açılmış entegre sunucular artık atlanmaz (`isPublished()` kontrolü).
+
+### Canlı yükleme / mixin / oturum
+- **Nested jar'lar:** `LiveMod.parentId` eklendi; `collect` nested ağacını canlandırır; `LiveSession`
+  keep kapanışı (wanted + sticky köklerden) DEPENDS + provides + nested çocukları kapsar; `unwanted`
+  nested kütüphaneleri kapatmaz; `revive` nested kütüphaneleri geri getirir.
+- **Bağımlılık kuralları:** yalnızca `DEPENDS` zorunlu; `RECOMMENDS/SUGGESTS/CONFLICTS/BREAKS`
+  bağımlılık sayılmaz. Aynı batch/revive içindeki sürüm kısıtları ve `provides` doğrulanır;
+  `CONFLICTS`/`BREAKS` mevcut/yüklü/aktif modlara karşı denetlenir. Sıralama `provides` çözer.
+- **İşlemsel switch-off/on:** `LiveSession.deactivate/reactivate` hata durumunda eski durumu geri
+  yükler ve hatayı döndürür; `JoinFlow` hata varsa join'i başarısız eder. İlk yüklemede hata olursa
+  `LiveSession.rollback` (force toggle) çalışır ve hiçbir yarım mod `LOADED`'a yazılmaz → tekrar
+  bağlantı yeniden dener. Başarısız mod `LOADED`'da aktif kalmaz.
+- **Yeniden inşa edilen sınıflarda guard'lar:** `sources` artık yalnızca o çağrıda eklenen config'ler
+  değil, `ACTIVE` tüm Pulse config'leri; başka bir mod yüzünden yeniden inşa edilen sınıflarda
+  Sodium/Lithium guard prologları korunur. `toggle` kapatmada da kaynakları geçirir.
+- **Mixin hazırlık hataları:** `register` kabul edilmeyen config adını hata verir; `checkPrepared`
+  plugin'siz config'lerde beklenen/ kalan mixin sayısını karşılaştırır (sessizce düşen mixin'ler raporlanır).
+- **keepShape/lazy sınıflar:** varsayılan davranış `-Dpulse.keepStructuralMixins=true` (eski, uzun süre
+  test edilmiş davranış: yapı değiştiren mixin'li modlar restart'a kadar açık kalır). `false` seçilirse
+  keepShape devrede; `keptReason` artık Pulse'ın yeniden tanımlamadığı geç yüklenmiş hedef sınıfları
+  da "açık kal" sayar; `keepShape` önceki bayt yoksa üye silen yeniden tanımlamayı reddeder.
+  Enum'a alan ekleme sessiz uyarı yerine hata üretir.
+- **LateMixinCompat altyapısı:** abstract mixin alias'ları somutlaştırılır (abstract metotlara stub),
+  `$self()` çağrıları gerçek hedef nesneyi döndürecek şekilde yeniden yazılır; Object dışı superclass
+  korunur; yeniden adlandırılmış mixin alanları eşlenir; constructor replay artık alan olmasa da
+  çalışır (ilk yüklemede tüm nesneler, yeniden etkinleştirmede varsayılana sahip olanlar);
+  `locals=CAPTURE_*` işleyicileri atlanır.
+- **StartupOnly:** env'e göre yalnızca ilgili client/server mixin listesi taranır; class tweaker
+  `extend-enum` satırları da reddedilir; `loadedEnums()` try içinde; enum sabiti sezgisi final+UPPER_CASE
+  ile daraltıldı.
+- **Class tweaker hedef ayrıştırma:** `inject-interface`/`extend-enum` için hedef sınıf `parts[1]`,
+  diğerleri `parts[2]`.
+- **LivePool:** sınıf başına alan listesi `ClassValue` ile önbelleklenir; `Optional`/`AtomicReference`
+  açılır; toplu kopyalama yerine sınırlı dolaşma; tüm çekilen nesneler LIMIT'e sayılır; tarama sırasında
+  `LivePump.tick()` çağrılır.
+
+### Installer / yapı / test
+- Sürüm `0.2.0`; Minecraft/loader/installer sürümleri `gradle.properties` → `pulse-installer.properties`
+  ile installer'a gömülür (profil id, URL, User-Agent, yardım metni).
+- İndirme gövdesine 60 sn hareketsizlik zamanlayıcısı + 512 MiB sınır (`copyWithTimeout`).
+- ZIP/TAR çıkarma: giriş sayısı/açılmış boyut sınırları, gerçek yol (`toRealPath`) tabanlı symlink
+  zinciri koruması, symlink üzerine yazma reddi, metadata boyut sınırı, hardlink `NOFOLLOW_LINKS`.
+- Runtime ve Fabric profili doğrulanmadan jar'ların üzerine yazılmaz; geçerli Fabric profili çevrimdışı
+  yeniden kullanılır; Fabric profili alan/URL host/JVM argümanı/checksum doğrulamasından geçer.
+- `.pulse-backup` yalnızca yoksa oluşturulur; geçici runtime arşivi başarılı çıkarmadan sonra silinir;
+  eski `.pulse-jbr-*` klasörleri temizlenir; mevcut runtime ile yanlış `--runtime-archive` verilirse
+  SHA-512 yine denetlenir.
+- Headless ortamda argümansız çalıştırma kurulum yapmaz, yardım yazdırıp çıkar.
+- Test altyapısı: JUnit 5 bağımlılığı, `useJUnitPlatform`; 22 birim testi (payload sınırları, trust
+  deposu, LateMixinCompat alias/abstract/$self, class tweaker ayrıştırma, Json, Fabric profili
+  doğrulama, TAR/ZIP güvenliği, indirme limitleri, launcher profili/backup).
+- CI: `gradlew` git index'inde 100755; CI yorumu düzeltildi; `./gradlew build` testleri de koşar.
+- `TestHarness`: config aşamasında reddedilen join artık `pulse.test.quit=true` ise 60 tick sonra çıkar
+  (compat-scan 420 sn takılmaz).
+- `tools/compat-scan.ps1`: server.properties portu/online-mode/level-type yazılır; her mod için
+  world+config temizlenir; bilinmeyen jar-bağımlılıkları Modrinth'te denenir; Fabric olmayan zorunlu
+  bağımlılık satırı taramayı düşürmez (uyarı); `Join content FAILED:` yakalanır; sonuçlar slug'a göre
+  birleştirilir; SCAN-ERROR satırında mod adı görünür; results.md her adımda güncellenir.
+
+## Doğrulama
+
+- `./gradlew build --warning-mode all`: BUILD SUCCESSFUL, 0 uyarı (bkz. aşağıdaki güncel koşu).
+- Birim testleri: 22/22 geçti.
+- Oyun içi hop testi (A: 8 mod → B: 3 sentetik → A): sonuçlar `aşağıda güncellenecek`.
+- Consent testi: `aşağıda güncellenecek`.
+- Installer izole kurulum testi: `aşağıda güncellenecek`.
+
+## Bilinen kalan sınırlar / yapılacaklar
+- `LateMixinCompat` hâlâ `@Inject(target=@Desc(...))`, `locals=CAPTURE_*` ve `<clinit>` inject
+  işleyicilerini replay etmiyor; `@Shadow` alanlarını okuyan mixin kurucuları sınırlı.
+- `keepShape` (opt-in) davranışı oyun içinde ayrıca doğrulanmadı; varsayılan eski güvenli davranış.
+- `EventReplay` CLIENT_STARTED'ı kaynak yeniden yüklemesi tamamlanmadan önce çağırıyor (plausible).
+- Installer'ın `javaArgs` içindeki tırnaklı `-javaagent` yolu resmî launcher'ın ayrıştırmasıyla
+  test edilmedi (özellikle macOS boşluklu yol).
+- Forge/NeoForge yok; yalnızca MC 26.3 + Fabric.
+- Compat re-scan (15 mod) tamamlanmadı; xaero world map, c2me, EMF hâlâ açık.

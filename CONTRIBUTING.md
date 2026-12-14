@@ -11,7 +11,7 @@ $env:JAVA_HOME='C:\Program Files\Java\jdk-25.0.4'
 .\gradlew.bat build --warning-mode all
 ```
 
-The installer is produced at `installer/build/libs/pulse-installer-0.1.0.jar`.
+The installer is produced at `installer/build/libs/pulse-installer-0.2.0.jar`.
 
 ## Test with the harness
 

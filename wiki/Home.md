@@ -11,7 +11,7 @@ A normal Fabric install loads the jars in `mods/` when Minecraft starts. Changin
 Pulse keeps Fabric as the mod platform, but changes where the jars come from and when they load:
 
 - the server publishes the mods it needs, with their hashes;
-- the client shows the exact list and asks for consent before loading anything;
+- the client shows the full scrollable list (id, name, version, size, hash prefix) and asks for consent before loading anything; trust is remembered per server address, and each jar's metadata must match the manifest;
 - missing jars are downloaded during the configuration phase and checked with SHA-256;
 - mixins are applied to classes that are already loaded, using enhanced class redefinition in JetBrains Runtime;
 - downloaded jars are cached locally, so a later join that needs the same files does not download them again;

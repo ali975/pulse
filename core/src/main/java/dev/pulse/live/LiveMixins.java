@@ -16,6 +16,7 @@ import java.util.Set;
 import net.fabricmc.loader.impl.launch.FabricLauncher;
 import net.fabricmc.loader.impl.launch.FabricLauncherBase;
 import org.objectweb.asm.ClassReader;
+import org.objectweb.asm.ClassWriter;
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.Type;
 import org.objectweb.asm.tree.ClassNode;
@@ -167,6 +168,15 @@ public final class LiveMixins {
      */
     @SuppressWarnings("unchecked")
     public static Outcome toggle(List<Config> handles, boolean enable) {
+        return toggle(handles, enable, false);
+    }
+
+    /**
+     * @param force ignore the structural "stay on" guard; used when rolling back a failed first load so the
+     *              batch's mixins are taken out again
+     */
+    @SuppressWarnings("unchecked")
+    public static Outcome toggle(List<Config> handles, boolean enable, boolean force) {
         List<String> errors = new ArrayList<>();
         IMixinTransformer transformer = transformer();
         Object processor = Reflect.get(transformer, "processor");
@@ -183,7 +193,7 @@ public final class LiveMixins {
                     ACTIVE.add(handle);
                 } else {
                     if (REMOVED.contains(handle)) continue;
-                    String reason = structural(handle);
+                    String reason = force ? null : structural(handle);
                     if (reason != null) {
                         PulseLog.LOG.info("Keeping {} applied while its mod is off: {}", handle.getName(), reason);
                         continue;
@@ -231,12 +241,12 @@ public final class LiveMixins {
                 List<IMixinInfo> infos = Reflect.call(config, "getMixinsFor", new Class<?>[]{String.class}, c.getName());
                 if (infos == null || infos.isEmpty()) continue;
                 boolean tracked = CURRENT.containsKey(c.getName());
-                if (!tracked) {
-                    // Loaded lazily after the config was selected (Mixin transformed it on load); Pulse has no
-                    // previous shape for it, so switching off could remove members from a running class.
-                    return c.getName() + " loaded after its mixins were applied";
+                if (!KEEP_STRUCTURAL) {
+                    // keepShape only has an earlier shape for classes Pulse itself redefined. A target Mixin
+                    // transformed lazily on load has none, so leave the mod on rather than risk a shrinking redefinition.
+                    if (!tracked) return c.getName() + " loaded after its mixins were applied";
+                    continue; // tracked classes without added members can be rebuilt through keepShape()
                 }
-                if (!KEEP_STRUCTURAL) continue; // members are kept by keepShape(), so tracked classes can switch off
                 if (c.isEnum()) return c.getName() + " is an enum";
                 byte[] original = launcher.getClassByteArray(c.getName(), true);
                 if (original == null) return c.getName() + ": original bytes unavailable";
@@ -312,12 +322,12 @@ public final class LiveMixins {
                 byte[] rebuilt = transformer.transformClassBytes(name, name, original);
                 rebuilt = LateMixinCompat.addInstanceGuards(name, original, rebuilt, sources.getOrDefault(name, List.of()));
                 rebuilt = keepAccess(e.getValue(), rebuilt);
-                rebuilt = keepShape(name, rebuilt, e.getValue());
+                rebuilt = keepShape(name, rebuilt, e.getValue(), !catchUp);
                 if (e.getValue().isEnum() && changesFields(e.getValue(), rebuilt)) {
                     // Redefining an enum with a new field layout corrupts its constants (seen: Direction.NORTH.name()
-                    // became "north", which broke every switch over Direction). Leave such enums as they are.
+                    // became "north", which broke every switch over Direction). Leave such enums as they are; the
+                    // mixin stays unapplied until restart (expected for Sodium/Lithium's Direction mixins).
                     PulseLog.LOG.warn("Not rebuilding enum {}: its mixins would add fields to a loaded enum; those mixins stay unapplied until restart", name);
-                    errors.add(name + ": mixins would add fields to a loaded enum; they stay unapplied until restart");
                     continue;
                 }
                 ORIGINALS.putIfAbsent(name, original);
@@ -453,11 +463,16 @@ public final class LiveMixins {
      * injected into existing methods goes away. Removing members from a class with live objects and compiled code
      * crashed the VM in testing; keeping the shape makes the change an ordinary method-body redefinition.
      */
-    static byte[] keepShape(String name, byte[] rebuilt, Class<?> loaded) {
+    static byte[] keepShape(String name, byte[] rebuilt, Class<?> loaded, boolean guardRemoval) {
         byte[] previous = CURRENT.get(name);
         if (previous == null) {
-            if (loaded != null && removesMembers(loaded, rebuilt)) {
-                throw new IllegalStateException("class was transformed while loaded and would lose members on redefinition");
+            // Adding mixins (first load) may rebuild classes that Pulse never tracked before; member removal is
+            // only possible when a config is being switched off for a class Mixin transformed lazily on load.
+            if (guardRemoval && loaded != null) {
+                String missing = missingMembers(loaded, rebuilt);
+                if (missing != null) {
+                    throw new IllegalStateException("class was transformed while loaded and would lose " + missing + " on redefinition");
+                }
             }
             return rebuilt;
         }
@@ -497,27 +512,27 @@ public final class LiveMixins {
         return writer.toByteArray();
     }
 
-    private static boolean removesMembers(Class<?> live, byte[] rebuilt) {
+    private static String missingMembers(Class<?> live, byte[] rebuilt) {
         ClassNode node = new ClassNode();
         new ClassReader(rebuilt).accept(node, ClassReader.SKIP_CODE);
         Set<String> nextFields = new HashSet<>();
         for (FieldNode f : node.fields) nextFields.add(f.name + ":" + f.desc);
         for (Field f : live.getDeclaredFields()) {
-            if (!nextFields.contains(f.getName() + ":" + Type.getDescriptor(f.getType()))) return true;
+            if (!nextFields.contains(f.getName() + ":" + Type.getDescriptor(f.getType()))) return "field " + f.getName();
         }
         Set<String> nextMethods = new HashSet<>();
         for (MethodNode m : node.methods) nextMethods.add(m.name + m.desc);
         for (Method m : live.getDeclaredMethods()) {
-            if (!nextMethods.contains(m.getName() + Type.getMethodDescriptor(m))) return true;
+            if (!nextMethods.contains(m.getName() + Type.getMethodDescriptor(m))) return "method " + m.getName();
         }
         for (Constructor<?> c : live.getDeclaredConstructors()) {
-            if (!nextMethods.contains("<init>" + Type.getConstructorDescriptor(c))) return true;
+            if (!nextMethods.contains("<init>" + Type.getConstructorDescriptor(c))) return "constructor";
         }
         Set<String> nextInterfaces = new HashSet<>(node.interfaces);
         for (Class<?> iface : live.getInterfaces()) {
-            if (!nextInterfaces.contains(Type.getInternalName(iface))) return true;
+            if (!nextInterfaces.contains(Type.getInternalName(iface))) return "interface " + iface.getName();
         }
-        return false;
+        return null;
     }
 
     private static boolean changesFields(Class<?> loaded, byte[] rebuilt) {

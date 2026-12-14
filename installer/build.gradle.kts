@@ -26,6 +26,21 @@ tasks.named<JavaCompile>("compileJava") {
     options.release.set(17)
 }
 
+// Bake the version literals from gradle.properties into the installer so profile ids, URLs, help text and the
+// User-Agent can never drift from the jars the build bundles.
+tasks.processResources {
+    val props = mapOf(
+        "pulse_version" to project.property("pulse_version"),
+        "minecraft_version" to project.property("minecraft_version"),
+        "loader_version" to project.property("loader_version"),
+        "fabric_api_version" to project.property("fabric_api_version"),
+    )
+    inputs.properties(props)
+    filesMatching("pulse-installer.properties") {
+        expand(props)
+    }
+}
+
 tasks.jar {
     archiveBaseName.set("pulse-installer")
     manifest {

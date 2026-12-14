@@ -247,7 +247,9 @@ final class JoinFlow {
                     return;
                 }
                 if (change.mods() == 0) {
-                    finish(true, "all content already present", "all content already present");
+                    String switched = "switched off 0 mods (" + change.classes() + " classes)";
+                    finish(true, "all content already present; " + switched,
+                            "all content already present; " + switched);
                     return;
                 }
                 String switched = "switched off " + change.mods() + " mods (" + change.classes() + " classes)";
@@ -524,6 +526,7 @@ final class JoinFlow {
         PulseTransferGuard.clear();
         waiting.clear();
         PulseLog.LOG.info("Join content {}: {}", ok ? "ready" : "FAILED", message);
+        if (!ok) TestHarness.notifyJoinFailed();
         if (Boolean.getBoolean("pulse.test.probe")) PulseLog.LOG.info("[test] direction switch probe at finish: {}", TestHarness.probeDirectionSwitch());
         System.setProperty("pulse.lastJoin", (ok ? "ok: " : "failed: ") + message);
         if (ok && consentRequired && !declined && !acceptedHashes.isEmpty()) {

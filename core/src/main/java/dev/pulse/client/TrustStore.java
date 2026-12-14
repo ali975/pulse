@@ -45,8 +45,19 @@ final class TrustStore {
         trusted.computeIfAbsent(server, k -> new HashSet<>()).addAll(hashes);
         try {
             Files.createDirectories(file.getParent());
-            try (Writer w = Files.newBufferedWriter(file)) {
-                GSON.toJson(trusted, w);
+            Path temp = Files.createTempFile(file.getParent(), "trust", ".tmp");
+            try {
+                try (Writer w = Files.newBufferedWriter(temp)) {
+                    GSON.toJson(trusted, w);
+                }
+                try {
+                    Files.move(temp, file, java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                            java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+                } catch (java.nio.file.AtomicMoveNotSupportedException e) {
+                    Files.move(temp, file, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                }
+            } finally {
+                Files.deleteIfExists(temp);
             }
         } catch (IOException e) {
             PulseLog.LOG.warn("Cannot save {}", file, e);

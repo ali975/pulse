@@ -23,7 +23,7 @@ The consent and download path is security critical. Examples of in-scope problem
 - a server can cause a mod to be downloaded or loaded without the player's consent;
 - a downloaded jar is loaded even though its SHA-256 does not match the manifest;
 - manifest data can make the consent screen show a different mod list from what is loaded;
-- accepted hashes in `.pulse/trust.json` are applied to the wrong server or the wrong files;
+- accepted hashes in `.pulse/trust.json` are applied to the wrong server or the wrong files (0.2.0 keys trust by normalized server address/port, never the MOTD, and verifies jar metadata before loading);
 - the installer accepts a corrupt or substituted runtime archive despite its SHA-512 check;
 - the installer writes a launcher profile in a way that damages unrelated profiles.
 

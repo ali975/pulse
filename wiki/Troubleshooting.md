@@ -4,17 +4,26 @@
 
 **What it means:** the same mod is already loaded in a different version. Pulse cannot have two versions of one mod in the same game session.
 
-**What to do:** restart Minecraft, then join the server whose version you want. If you switch between servers that need different versions, expect one restart per switch.
+**What to do:** restart Minecraft, then join the server whose version you want. If you switch between servers that need different versions, expect one restart per switch. Pulse also validates declared `conflicts`/`breaks` against installed and already loaded mods, so an incompatible live load is refused with a clear error instead of being applied.
 
 ## A mod says it stays on until restart
 
-**What it means:** switch-off is all-or-nothing per mod: a mod is switched off completely or not at all. A mod stays on until restart when:
+**What it means:** switch-off is all-or-nothing per mod: a mod is switched off completely or not at all, and a failed switch-off/switch-on rolls back and reports an error instead of leaving a half-switched mod. A mod stays on until restart when:
 
 - it replaces an engine part, such as a renderer plugin like Sodium;
 - its mixins added fields to classes that are already loaded (Lithium and JEI in the test), because those fields cannot be taken away from a running class;
-- a mod that stays on depends on it (MezzConfig for JEI).
+- a mod that stays on depends on it (MezzConfig for JEI);
+- a target class was loaded after the mod's mixins arrived.
 
-**What to do:** this is expected. Restart Minecraft if you need that mod gone. Its block, item and entity registry entries also stay registered but unused until restart.
+**What to do:** this is expected. Restart Minecraft if you need that mod gone. Its block, item and entity registry entries also stay registered but unused until restart. `-Dpulse.keepStructuralMixins=false` opts into the experimental member-preserving switch-off for classes Pulse itself rebuilt; classes loaded later still stay on.
+
+## The loading screen is stuck or times out
+
+Waiting for mod files times out after 120 seconds without progress and reports `Timed out waiting for … file(s)`. Press **Cancel** or Esc on the loading screen to stop waiting, or set `-Dpulse.transferTimeoutMs=<ms>` to change the timeout. A failed join closes the connection after at most five seconds if the server does not close it first.
+
+## I accepted a server but it asks again
+
+Trust is keyed by the server's address and port (normalized), not by its MOTD. Editing a server's address or connecting through a different hostname asks for consent again. To forget all remembered choices, delete `.pulse/trust.json` in the Pulse game directory.
 
 ## Consent was declined
 
