@@ -3,6 +3,7 @@ package dev.pulse.client;
 import java.util.List;
 import java.util.function.Consumer;
 
+import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
@@ -63,22 +64,22 @@ public final class ConsentScreen extends Screen {
 
     @Override
     public boolean keyPressed(KeyEvent event) {
-        // GLFW key codes, as used by KeyEvent.shortcutKey() and Screen.keyPressed.
-        int key = event.shortcutKey();
+        // KeyEvent.input() is the SDL scancode, which matches InputConstants.KEY_* constants.
+        int key = event.input();
         int page = Math.max(1, rowsVisible() - 1);
-        if (key == 267 || key == 264) { // Page Down / Down
+        if (key == InputConstants.KEY_PAGEDOWN || key == InputConstants.KEY_DOWN) {
             scrollBy(page);
             return true;
         }
-        if (key == 266 || key == 265) { // Page Up / Up
+        if (key == InputConstants.KEY_PAGEUP || key == InputConstants.KEY_UP) {
             scrollBy(-page);
             return true;
         }
-        if (key == 268) { // Home
+        if (key == InputConstants.KEY_HOME) {
             scroll = 0;
             return true;
         }
-        if (key == 269) { // End
+        if (key == InputConstants.KEY_END) {
             scrollBy(mods.size());
             return true;
         }
