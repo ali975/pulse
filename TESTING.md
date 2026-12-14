@@ -138,6 +138,21 @@ all eight jars through the new bounded file-transfer path. `pulse.autoTrust=true
   while the mod was off). The final join reported `1 mods, 0 registry entries, 8 classes rebuilt`.
 - Final build: `BUILD SUCCESSFUL in 1m 19s`.
 
+### Nested jars and abstract mixins (localLoad, no server)
+
+- `core/run/overnight-local-abs/report-local.txt` (lambdynamiclights 4.13.1+26.3 and PresenceFootsteps 1.15.0+26.3 with their nested `spruceui`, `kirin`, `yumi_*`, `pridelib`, `lambdynlights_api` jars): 10 live mods (7 nested), 49 mixins in 8 configs, 52 loaded classes rebuilt, **0 load errors**. The log records `18 instance field value(s) ... caught up on 2 existing net.minecraft.client.gui.screens.Screen objects`: the constructors of the abstract `spruceui` `ScreenMixin` (which calls `$self()`) and the `kirin` `MixinScreen` (which extends a Minecraft superclass) ran against the existing screens and their fields were copied over. No exception occurred while the title screen kept rendering after the load; the run ended with `result: ok: []`.
+- `core/run/overnight-local/report-local.txt` (balm 26.3.0.4 with nested kuma_api): 55 mixins in 5 configs, 35 classes rebuilt, 186 instance field values caught up on 62 existing KeyMapping objects, **0 load errors**.
+
+### Fabric Language Kotlin (manifest and local load)
+
+- Scan server with `fabric-language-kotlin 1.14.4+kotlin.2.5.0`, `InventoryProfilesNext 2.3.8` and `libIPN 6.9.0` in `mods/`: the server logged `Pulse manifest: 3 mods for clients [fabric-language-kotlin, inventoryprofilesnext, libipn]` — the standalone Kotlin language adapter is no longer dropped by the old `fabric-*` prefix filter.
+- Local load of those three jars: 16 live mods (FLK plus its 13 nested Kotlin libraries, libIPN, InventoryProfilesNext), 23 mixins in 2 configs, 20 loaded classes rebuilt, 14 instance field values caught up on 14 existing `CreativeModeTab` objects, **0 load errors**, `result: ok: []` (`core/run/overnight-local-flk/report-local.txt`). Both Kotlin mods ran through the Kotlin language adapter (`entrypoints=1`).
+
+### Compatibility scan tooling
+
+- `tools/compat-scan.ps1 -Slugs iris` (2026-12-15): generated `core/run-server-scan/server.properties` with port 25567, `online-mode=false`, flat world; started a fresh world; server log recorded `Pulse manifest: 2 mods for clients [sodium, iris]`; the client exited in 30 s (previously 420 s timeout) with `Join content FAILED: Loading failed: Iris can only be loaded when Minecraft starts: MixinGpuFormat adds the constant IRIS_RGB565_UNORM to com.mojang.renderpearl.api.GpuFormat, an enum the running game already uses`; the row was recorded as `FAIL clean rejection: ...`; the earlier 36 rows in `results.json` were preserved (37 rows total).
+- `tools/compat-scan.ps1 -Slugs jade`: `jade 26.3.5+fabric` live-loaded 1 registry entry, 51 classes, 0 errors, 1902 ms live load (3094 ms total) and was recorded `OK`; the scan server stopped cleanly.
+
 ### Installer end-to-end (0.2.0)
 
 In `build/overnight/inst-e2e` with a pre-existing `launcher_profiles.json` (a `keep` profile and
@@ -157,10 +172,12 @@ In `build/overnight/inst-e2e` with a pre-existing `launcher_profiles.json` (a `k
 - All 2026-12-15 game tests ran on Windows x64.
 - `keepShape` (`-Dpulse.keepStructuralMixins=false`) was not run in-game; default behaviour keeps
   structurally changing mods on until restart, as before.
-- Nested jar-in-jar lifecycle was verified by unit-level reasoning/bytecode inspection, not by an
-  in-game server with a nested library.
-- `StartupOnly` class-tweaker rejection and the compat-scan script changes were syntax/logic checked,
-  not re-run across the 15 remaining mods.
+- Nested jar-in-jar lifecycle was verified by loading nested libraries live (`balm`/`kuma_api`,
+  `lambdynamiclights`/`spruceui`/…); switching a nested library off and back on across a server hop
+  was not exercised in-game.
+- `StartupOnly` class-tweaker rejection was not exercised by a tweaker-only mod; `iris` was rejected
+  through its enum mixin as before. The compat-scan script was run for `iris` and `jade` only, not
+  across the 15 remaining mods.
 
 ## Download verification
 

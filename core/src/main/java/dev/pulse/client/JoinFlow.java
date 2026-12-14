@@ -521,6 +521,10 @@ final class JoinFlow {
 
     private void finish(boolean ok, String message, String remoteMessage) {
         if (finished) return;
+        if (current != this) {
+            PulseLog.LOG.info("Ignoring a stale join result ({}): {}", ok ? "ok" : "failed", message);
+            return;
+        }
         finished = true;
         if (timeout != null) timeout.cancel(false);
         PulseTransferGuard.clear();

@@ -116,6 +116,20 @@ Birleşik rapor çalışma kopyasında: `build/overnight/merged_findings.md` (gi
 - Nested jar localLoad testi (`balm` + içindeki `kuma_api`): 55 mixin / 5 config, 35 sınıf,
   0 hata, 1548 ms; iki mod da ayrı LiveMod olarak yüklendi
   (`core/run/overnight-local/report-local.txt`).
+- Abstract mixin + nested jar localLoad testi (`lambdynamiclights` + `PresenceFootsteps` ve 7 iç içe
+  kütüphane: `spruceui`, `kirin`, `yumi_*`, `pridelib`, `lambdynlights_api`): 49 mixin / 8 config,
+  52 sınıf, 0 hata; mevcut 2 `Screen` nesnesine 18 alan değeri kopyalandı (soyut `spruceui`
+  `ScreenMixin`'in `$self()` kurucusu ve `kirin` `MixinScreen`'in MC superclass'lı kurucusu artık
+  çalışıyor), başlık ekranı çizilmeye devam etti
+  (`core/run/overnight-local-abs/report-local.txt`).
+- Compat-scan (`iris`): 30 sn'de temiz ret (`StartupOnly`: GpuFormat enum), 420 sn takılma yok;
+  `jade`: OK, 51 sınıf, 1 kayıt, 1902 ms, 0 hata; server.properties üretildi, dünya/config temizlendi,
+  `results.json` 37 satırı korudu.
+- FLK manifest testi: `run-server-scan` mods/ içine `fabric-language-kotlin` + `InventoryProfilesNext`
+  + `libIPN` konunca manifest `[fabric-language-kotlin, inventoryprofilesnext, libipn]` olarak
+  yayınlandı (eski `fabric-*` öneki filtresi düzeltildi). Aynı üç jar ile localLoad: 16 LiveMod
+  (FLK + 13 iç içe Kotlin kütüphanesi + libIPN + IPN), 23 mixin / 2 config, 20 sınıf, 0 hata,
+  Kotlin language adapter çalıştı (`core/run/overnight-local-flk/report-local.txt`).
 - Installer izole kurulum testi (`build/overnight/inst-e2e`, yerel JBR arşivi, `--platform windows-x64`):
   ilk kurulum başarılı, `keep` profili + `settings` korundu, `.pulse-backup` orijinal dosyayı içeriyor;
   ikinci çalıştırma runtime ve Fabric profilini yeniden kullandı, backup'a dokunmadı; mevcut runtime

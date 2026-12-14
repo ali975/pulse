@@ -1,5 +1,7 @@
 # Devam notları (2026-12-13)
 
+> 2026-12-15: Bu dosya 13 Aralık durumunu anlatır. Güncel çalışma, 0.2.0 değişiklikleri ve doğrulama sonuçları için `GECE-NOTLARI.md` dosyasına bakın.
+
 Bu dosya commit edilmedi. Yol haritası: "hepsini sırayla yapalım".
 
 ## Durum

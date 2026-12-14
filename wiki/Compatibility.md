@@ -17,6 +17,11 @@ All game tests used Minecraft 26.3, Fabric Loader 0.20.1, Fabric API 0.169.0+26.
 | 2026-12-15 | Pulse 0.2.0 eight-mod join (empty cache) | same eight mods | 390 in 9 configs | 196 | 0 | 4.419 s | 6.360 s |
 | 2026-12-15 | Hop B (three synthetic mods) | AppleSkin switched off; JEI/MezzConfig/Lithium/Sodium stay on | — | 8 rebuilt | 0 | — | — |
 | 2026-12-15 | Hop back to A (reactivation) | AppleSkin switched back on | — | 8 rebuilt | 0 | 1.489 s | 3.323 s |
+| 2026-12-15 | Local load (no server), nested + abstract mixins | lambdynamiclights 4.13.1, PresenceFootsteps 1.15.0 and 7 nested libraries (spruceui, kirin, yumi_*, pridelib, lambdynlights_api) | 49 in 8 configs | 52 | 0 | 1.9 s | — |
+| 2026-12-15 | Local load (no server), nested jar | balm 26.3.0.4 and nested kuma_api | 55 in 5 configs | 35 | 0 | 1.5 s | — |
+| 2026-12-15 | Compat scan | iris 1.12.3+26.3 (with sodium 0.9.4) | — | — | — | rejected cleanly (enum extension: StartupOnly) | — |
+| 2026-12-15 | Compat scan | jade 26.3.5+fabric | — | 51 | 0 | 1.902 s | 3.094 s |
+| 2026-12-15 | Local load, Kotlin | fabric-language-kotlin 1.14.4+kotlin.2.5.0, libIPN 6.9.0, InventoryProfilesNext 2.3.8 (FLK's 13 nested Kotlin libs) | 23 in 2 configs | 20 | 0 | 1.1 s | — |
 
 The 2026-12-09 eight-mod join also recorded five registry entries and 40 late key mappings. JEI's inventory overlay was visible in the running game; the screenshot was inspected, not just the mod list.
 
@@ -58,4 +63,4 @@ Block, item and entity registry entries stay registered (unused) until restart. 
 
 TESTING.md records the flow on 2026-12-11: server A (eight mods) → A again (nothing to do) → server B (three synthetic mods) → A again. AppleSkin switched off at B; at A it was switched back on in 316 ms. JEI, Lithium, MezzConfig and Sodium stayed on for the reasons above.
 
-The table above is a record of specific runs, not a support matrix. A successful launch alone does not show that every feature of a mod works; the tests checked in-game results such as Sodium's renderer and JEI's inventory overlay.
+The table above is a record of specific runs, not a support matrix. A successful launch alone does not show that every feature of a mod works; the tests checked in-game results such as Sodium's renderer and JEI's inventory overlay. The 2026-12-15 local-load rows exercised nested jar extraction and constructor catch-up for abstract mixins (`spruceui`'s `$self()` constructor and `kirin`'s Minecraft-superclass mixin) on existing `Screen` objects: 18 field values were copied onto the two existing screens with no load errors and no rendering exception afterwards.
