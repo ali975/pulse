@@ -1,10 +1,12 @@
 package dev.pulse.live;
 
 import com.google.gson.JsonArray;
-import dev.pulse.PulseLog;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+
+import dev.pulse.PulseLog;
+import net.fabricmc.api.EnvType;
 import net.fabricmc.loader.impl.launch.FabricLauncherBase;
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.Opcodes;
@@ -21,50 +23,88 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
- * Finds mods whose mixins cannot work when the game is already running. Today that is one case: a mixin that
- * adds new constants to an enum the game has already loaded (Iris adds {@code GpuFormat} values, for example).
- * A loaded enum cannot get new constants, and the mod's other mixins would then crash on the missing values.
+ * Finds mods whose mixins cannot work when the game is already running. Today that is one case: a mod that adds
+ * new constants to an enum the game has already loaded (Iris adds {@code GpuFormat} values, for example), either
+ * through a mixin or through a class tweaker's {@code extend-enum}. A loaded enum cannot get new constants, and
+ * the mod's other mixins would then crash on the missing values.
  */
 final class StartupOnly {
     private StartupOnly() {
     }
 
     /** Null when the mod can be loaded live, otherwise a short reason. */
-    static String reason(Path jar, Collection<String> mixinConfigs) {
-        if (mixinConfigs.isEmpty() || jar == null || !Files.isRegularFile(jar)) return null;
-        Map<String, Class<?>> loadedEnums = loadedEnums();
-        try (FileSystem fs = FileSystems.newFileSystem(jar)) {
-            for (String configName : mixinConfigs) {
-                Path configPath = fs.getPath(configName);
-                if (!Files.isRegularFile(configPath)) continue;
-                JsonObject config = JsonParser.parseString(Files.readString(configPath)).getAsJsonObject();
-                String pkg = config.has("package") ? config.get("package").getAsString() : "";
-                for (String mixin : names(config, "mixins", "client", "server")) {
-                    Path classFile = fs.getPath((pkg.isEmpty() ? mixin : pkg + "." + mixin).replace('.', '/') + ".class");
-                    if (!Files.isRegularFile(classFile)) continue;
-                    ClassNode node = new ClassNode();
-                    new ClassReader(Files.readAllBytes(classFile)).accept(node, ClassReader.SKIP_CODE);
-                    for (String target : targets(node)) {
-                        if (!loadedEnums.containsKey(target)) continue;
-                        String targetType = "L" + target.replace('.', '/') + ";";
-                        String selfType = "L" + node.name + ";"; // enum-extension mixins are enums themselves
-                        for (FieldNode f : node.fields) {
-                            if ((f.access & Opcodes.ACC_STATIC) == 0 || shadow(f)) continue;
-                            boolean constant = (f.access & Opcodes.ACC_ENUM) != 0 || f.desc.equals(targetType) || f.desc.equals(selfType);
-                            if (!constant) continue;
-                            return mixin + " adds the constant " + f.name + " to " + target
-                                    + ", an enum the running game already uses";
+    static String reason(LiveMod mod, EnvType env) {
+        Path jar = mod.path;
+        Collection<String> mixinConfigs = mod.metadata.getMixinConfigs(env);
+        String tweaker = mod.metadata.getClassTweaker();
+        if ((mixinConfigs.isEmpty() && tweaker == null) || jar == null || !Files.isRegularFile(jar)) return null;
+        try {
+            Map<String, Class<?>> loadedEnums = loadedEnums();
+            try (FileSystem fs = FileSystems.newFileSystem(jar)) {
+                for (String configName : mixinConfigs) {
+                    Path configPath = fs.getPath(configName);
+                    if (!Files.isRegularFile(configPath)) continue;
+                    JsonObject config = JsonParser.parseString(Files.readString(configPath)).getAsJsonObject();
+                    String pkg = config.has("package") ? config.get("package").getAsString() : "";
+                    String side = env == EnvType.CLIENT ? "client" : "server";
+                    for (String mixin : names(config, "mixins", side)) {
+                        Path classFile = fs.getPath((pkg.isEmpty() ? mixin : pkg + "." + mixin).replace('.', '/') + ".class");
+                        if (!Files.isRegularFile(classFile)) continue;
+                        ClassNode node = new ClassNode();
+                        new ClassReader(Files.readAllBytes(classFile)).accept(node, ClassReader.SKIP_CODE);
+                        for (String target : targets(node)) {
+                            if (!loadedEnums.containsKey(target)) continue;
+                            String targetType = "L" + target.replace('.', '/') + ";";
+                            String selfType = "L" + node.name + ";"; // enum-extension mixins are enums themselves
+                            for (FieldNode f : node.fields) {
+                                if ((f.access & Opcodes.ACC_STATIC) == 0 || shadow(f)) continue;
+                                boolean enumConstant = (f.access & Opcodes.ACC_ENUM) != 0
+                                        || (f.desc.equals(targetType) || f.desc.equals(selfType))
+                                        && (f.access & Opcodes.ACC_FINAL) != 0 && looksLikeConstant(f.name);
+                                if (!enumConstant) continue;
+                                return mixin + " adds the constant " + f.name + " to " + target
+                                        + ", an enum the running game already uses";
+                            }
+                        }
+                    }
+                }
+                if (tweaker != null) {
+                    Path tweakerPath = fs.getPath(tweaker);
+                    if (Files.isRegularFile(tweakerPath)) {
+                        for (String line : Files.readAllLines(tweakerPath)) {
+                            String trimmed = line.trim();
+                            if (trimmed.isEmpty() || trimmed.startsWith("#")) continue;
+                            String[] parts = trimmed.split("\\s+");
+                            if (parts.length < 3) continue;
+                            String directive = parts[0];
+                            if (!directive.endsWith("extend-enum")) continue;
+                            String target = parts[1].replace('/', '.');
+                            if (loadedEnums.containsKey(target)) {
+                                return "class tweaker adds the enum constant " + parts[2] + " to " + target
+                                        + ", an enum the running game already uses";
+                            }
                         }
                     }
                 }
             }
-        } catch (Exception e) {
+        } catch (Exception | LinkageError e) {
             PulseLog.LOG.debug("Could not inspect mixins of {}: {}", jar, e.toString());
         }
         return null;
+    }
+
+    /** Enum constants are conventionally public static final UPPER_CASE names; a cached reference usually is not. */
+    private static boolean looksLikeConstant(String name) {
+        if (name.isEmpty()) return false;
+        for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_')) return false;
+        }
+        return name.equals(name.toUpperCase(Locale.ROOT));
     }
 
     private static List<String> names(JsonObject config, String... keys) {

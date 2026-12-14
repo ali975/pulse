@@ -1,8 +1,11 @@
 package dev.pulse.live;
 
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -15,9 +18,10 @@ import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.Type;
 import org.objectweb.asm.commons.ClassRemapper;
 import org.objectweb.asm.commons.Remapper;
+import org.objectweb.asm.tree.AnnotationNode;
 import org.objectweb.asm.tree.ClassNode;
-import org.objectweb.asm.tree.FieldNode;
 import org.objectweb.asm.tree.FieldInsnNode;
+import org.objectweb.asm.tree.FieldNode;
 import org.objectweb.asm.tree.FrameNode;
 import org.objectweb.asm.tree.InsnList;
 import org.objectweb.asm.tree.InsnNode;
@@ -25,6 +29,7 @@ import org.objectweb.asm.tree.JumpInsnNode;
 import org.objectweb.asm.tree.LabelNode;
 import org.objectweb.asm.tree.MethodInsnNode;
 import org.objectweb.asm.tree.MethodNode;
+import org.objectweb.asm.tree.TypeInsnNode;
 import org.objectweb.asm.tree.VarInsnNode;
 import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
 
@@ -32,6 +37,7 @@ import dev.pulse.PulseLog;
 
 /** Compatibility work that JVM class redefinition cannot perform by itself. */
 final class LateMixinCompat {
+    private static final String SELF_FIELD = "pulse$self";
     private static final Map<String, Class<?>> ALIASES = new HashMap<>();
     private static final List<Guard> GUARDS = List.of(
             new Guard("net.minecraft.world.phys.shapes.CubeVoxelShape",
@@ -153,9 +159,10 @@ final class LateMixinCompat {
                 destination.setAccessible(true);
                 boolean copied = false;
                 for (IMixinInfo source : sources) {
-                    if (!declaresStatic(source, destination)) continue;
+                    FieldNode matched = matchingField(source, destination, true);
+                    if (matched == null) continue;
                     Class<?> mixin = aliasFor(source);
-                    Field sourceField = findStatic(mixin, destination);
+                    Field sourceField = findField(mixin, matched.name, destination.getType());
                     if (sourceField == null) continue;
                     sourceField.setAccessible(true);
                     writeStatic(destination, sourceField.get(null));
@@ -180,61 +187,109 @@ final class LateMixinCompat {
         }
     }
 
-    /**
-     * Objects built before a late mixin ran never executed its field initializers (Sodium's
-     * {@code BlockEntityType#sodium$renderPredicates} stays null, for example). Registered objects are the long-lived
-     * ones that matter, so for each of them the mixin's own constructor runs on a renamed copy and the fresh field
-     * values are copied over. Only fields that are still at their default value are written.
-     */
-    static boolean addsInstanceFields(Class<?> target, Set<String> before) {
-        for (Field field : target.getDeclaredFields()) {
-            if (!Modifier.isStatic(field.getModifiers()) && !before.contains(key(field))) return true;
-        }
-        return false;
-    }
-
-    static void initializeInstanceFields(Class<?> target, Set<String> before, List<IMixinInfo> sources, LivePool pool) {
+    /** Non-static fields of {@code target} that are not in {@code before} (i.e. added by a late mixin). */
+    static List<Field> addedInstanceFields(Class<?> target, Set<String> before) {
         List<Field> added = new ArrayList<>();
         for (Field field : target.getDeclaredFields()) {
             if (!Modifier.isStatic(field.getModifiers()) && !before.contains(key(field))) added.add(field);
         }
-        if (added.isEmpty()) return;
+        return added;
+    }
+
+    static boolean addsInstanceFields(Class<?> target, Set<String> before) {
+        return !addedInstanceFields(target, before).isEmpty();
+    }
+
+    /** Non-static target fields declared by any of the given mixins (works for kept-shape reactivation too). */
+    static List<Field> mixinInstanceFields(Class<?> target, List<IMixinInfo> sources) {
+        List<Field> out = new ArrayList<>();
+        for (Field field : target.getDeclaredFields()) {
+            if (Modifier.isStatic(field.getModifiers())) continue;
+            for (IMixinInfo source : sources) {
+                if (matchingField(source, field, false) != null) {
+                    out.add(field);
+                    break;
+                }
+            }
+        }
+        return out;
+    }
+
+    static boolean hasConstructorInjections(List<IMixinInfo> sources) {
+        for (IMixinInfo source : sources) {
+            for (MethodNode m : source.getClassNode(0).methods) {
+                if (injectsIntoConstructor(m)) return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Objects built before a late mixin ran never executed its field initializers (Sodium's
+     * {@code BlockEntityType#sodium$renderPredicates} stays null, for example) or its constructor hooks
+     * (BadOptimizations stores a probe this way). For each relevant mixin, a renamed copy of the mixin class is
+     * constructed with its own constructor and any still-default field values are copied over; constructor
+     * injections are replayed for objects that could not have run them yet.
+     */
+    static void initializeInstanceFields(Class<?> target, List<Field> fields, List<IMixinInfo> sources, LivePool pool,
+            boolean firstLoad) {
+        if (fields.isEmpty() && !hasConstructorInjections(sources)) return;
         List<Object> existing = pool.instancesOf(target);
         if (existing.isEmpty()) return;
         int written = 0;
-        for (IMixinInfo source : sources) {
-            List<Field> own = new ArrayList<>();
-            for (Field f : added) if (declaresInstance(source, f)) own.add(f);
-            if (own.isEmpty()) continue;
-            java.lang.reflect.Constructor<?> ctor;
-            try {
-                Class<?> alias = aliasFor(source);
-                if (alias.getSuperclass() != Object.class) continue; // its constructor needs a real target instance
-                ctor = alias.getDeclaredConstructor();
-                ctor.setAccessible(true);
-            } catch (Throwable t) {
-                PulseLog.LOG.debug("No usable initializer for {} instance fields: {}", source.getName(), LiveMixins.describe(t));
-                continue;
-            }
-            try {
+        if (!fields.isEmpty()) {
+            for (IMixinInfo source : sources) {
+                List<OwnField> own = new ArrayList<>();
+                for (Field field : fields) {
+                    FieldNode matched = matchingField(source, field, false);
+                    if (matched != null) own.add(new OwnField(field, matched));
+                }
+                if (own.isEmpty()) continue;
+                Class<?> alias;
+                Constructor<?> ctor;
+                try {
+                    alias = aliasFor(source);
+                    ctor = alias.getDeclaredConstructor();
+                    ctor.setAccessible(true);
+                } catch (Throwable t) {
+                    PulseLog.LOG.debug("No usable initializer for {} instance fields: {}", source.getName(), LiveMixins.describe(t));
+                    continue;
+                }
+                Field selfField = findField(alias, SELF_FIELD, Object.class);
+                if (selfField != null) selfField.setAccessible(true);
+                boolean warned = false;
                 for (Object object : existing) {
-                    Object fresh = ctor.newInstance();
-                    for (Field destination : own) {
-                        destination.setAccessible(true);
-                        if (!isDefault(destination.get(object))) continue;
-                        Field from = fresh.getClass().getDeclaredField(destination.getName());
-                        from.setAccessible(true);
-                        Object value = from.get(fresh);
-                        if (isDefault(value)) continue;
-                        destination.set(object, value);
-                        written++;
+                    try {
+                        Object fresh;
+                        if (selfField != null) selfField.set(null, object);
+                        try {
+                            fresh = ctor.newInstance();
+                        } finally {
+                            if (selfField != null) selfField.set(null, null);
+                        }
+                        for (OwnField of : own) {
+                            Field destination = of.destination;
+                            destination.setAccessible(true);
+                            if (!isDefault(destination.get(object))) continue;
+                            Field from = findField(fresh.getClass(), of.sourceField.name, destination.getType());
+                            if (from == null) continue;
+                            from.setAccessible(true);
+                            Object value = from.get(fresh);
+                            if (isDefault(value)) continue;
+                            destination.set(object, value);
+                            written++;
+                        }
+                    } catch (Throwable t) {
+                        if (!warned) {
+                            warned = true;
+                            PulseLog.LOG.warn("Cannot initialize fields of {} on existing {} objects: {}", source.getName(),
+                                    target.getName(), LiveMixins.describe(t));
+                        }
                     }
                 }
-            } catch (Throwable t) {
-                PulseLog.LOG.warn("Cannot initialize fields of {} on existing {} objects: {}", source.getName(), target.getName(), LiveMixins.describe(t));
             }
         }
-        int replayed = replayConstructorInjections(target, added, sources, existing, pool);
+        int replayed = replayConstructorInjections(target, fields, sources, existing, pool, firstLoad);
         if (written > 0 || replayed > 0) {
             PulseLog.LOG.info("Late mixin safety: {} instance field value(s) and {} constructor hook(s) caught up on {} existing {} objects",
                     written, replayed, existing.size(), target.getName());
@@ -242,18 +297,20 @@ final class LateMixinCompat {
     }
 
     /**
-     * Some mixins set their fields from an {@code @Inject} into the target's constructor (BadOptimizations stores a
-     * probe this way). Objects built earlier never ran it. The merged handler is called once per object whose added
-     * fields are still empty, with the constructor's arguments taken from the live pool when each type has exactly
-     * one live instance. Objects whose arguments cannot be found are left alone.
+     * Some mixins set their fields from an {@code @Inject} into the target's constructor. Objects built earlier
+     * never ran it. The merged handler is called with the constructor's arguments taken from the live pool when
+     * each type has exactly one live instance. Objects whose arguments cannot be found are left alone.
+     *
+     * <p>On a first load every existing object is eligible; on a kept-shape reactivation only objects whose
+     * kept fields are still at their defaults (i.e. created while the mod was off) are replayed.
      */
     private static int replayConstructorInjections(Class<?> target, List<Field> added, List<IMixinInfo> sources,
-                                                   List<Object> existing, LivePool pool) {
+                                                   List<Object> existing, LivePool pool, boolean firstLoad) {
         int replayed = 0;
         for (IMixinInfo source : sources) {
             for (MethodNode m : source.getClassNode(0).methods) {
                 if (!injectsIntoConstructor(m)) continue;
-                java.lang.reflect.Method handler = mergedHandler(target, m);
+                Method handler = mergedHandler(target, m);
                 if (handler == null) continue;
                 Class<?>[] params = handler.getParameterTypes();
                 if (params.length == 0 || params[params.length - 1] != org.spongepowered.asm.mixin.injection.callback.CallbackInfo.class) continue;
@@ -267,16 +324,17 @@ final class LateMixinCompat {
                     PulseLog.LOG.debug("Constructor hook {} not replayed: arguments not found", handler.getName());
                     continue;
                 }
-                args[params.length - 1] = new org.spongepowered.asm.mixin.injection.callback.CallbackInfo("<init>", false);
                 handler.setAccessible(true);
                 for (Object object : existing) {
                     try {
-                        if (!anyDefault(object, added)) continue;
-                        handler.invoke(object, args);
+                        if (!firstLoad && !anyDefault(object, added)) continue;
+                        Object[] callArgs = Arrays.copyOf(args, args.length);
+                        callArgs[callArgs.length - 1] = new org.spongepowered.asm.mixin.injection.callback.CallbackInfo("<init>", false);
+                        handler.invoke(object, callArgs);
                         replayed++;
                     } catch (Throwable t) {
-                        PulseLog.LOG.warn("Cannot replay constructor hook {} on {}: {}", handler.getName(), target.getName(), LiveMixins.describe(t));
-                        break;
+                        PulseLog.LOG.debug("Cannot replay constructor hook {} on {}: {}", handler.getName(), target.getName(),
+                                LiveMixins.describe(t));
                     }
                 }
             }
@@ -285,11 +343,12 @@ final class LateMixinCompat {
     }
 
     private static boolean injectsIntoConstructor(MethodNode m) {
-        List<org.objectweb.asm.tree.AnnotationNode> all = new ArrayList<>();
+        List<AnnotationNode> all = new ArrayList<>();
         if (m.visibleAnnotations != null) all.addAll(m.visibleAnnotations);
         if (m.invisibleAnnotations != null) all.addAll(m.invisibleAnnotations);
-        for (var a : all) {
+        for (AnnotationNode a : all) {
             if (!a.desc.equals("Lorg/spongepowered/asm/mixin/injection/Inject;") || a.values == null) continue;
+            if (capturesLocals(a)) continue;
             for (int i = 0; i < a.values.size(); i += 2) {
                 if (!"method".equals(a.values.get(i)) || !(a.values.get(i + 1) instanceof List<?> names)) continue;
                 for (Object n : names) if (n instanceof String s && (s.equals("<init>") || s.startsWith("<init>("))) return true;
@@ -298,11 +357,23 @@ final class LateMixinCompat {
         return false;
     }
 
+    private static boolean capturesLocals(AnnotationNode a) {
+        for (int i = 0; i < a.values.size(); i += 2) {
+            if (!"locals".equals(a.values.get(i))) continue;
+            Object v = a.values.get(i + 1);
+            String name = null;
+            if (v instanceof String[] arr && arr.length > 1) name = arr[1];
+            else if (v instanceof List<?> list && list.size() > 1) name = String.valueOf(list.get(1));
+            if (name != null && !name.equals("NO_CAPTURE")) return true;
+        }
+        return false;
+    }
+
     /** Mixin renames handlers to {@code handler$<id>$<mod>$<name>}; match by suffix and the original arguments. */
-    private static java.lang.reflect.Method mergedHandler(Class<?> target, MethodNode m) {
+    private static Method mergedHandler(Class<?> target, MethodNode m) {
         Type[] wanted = Type.getArgumentTypes(m.desc);
-        java.lang.reflect.Method found = null;
-        for (java.lang.reflect.Method candidate : target.getDeclaredMethods()) {
+        Method found = null;
+        for (Method candidate : target.getDeclaredMethods()) {
             String n = candidate.getName();
             if (!(n.equals(m.name) || n.endsWith("$" + m.name)) || !n.contains("$")) continue;
             if (!Type.getMethodDescriptor(candidate).equals(Type.getMethodDescriptor(Type.VOID_TYPE, wanted))) continue;
@@ -325,25 +396,36 @@ final class LateMixinCompat {
                 || value instanceof Character c && c == 0;
     }
 
-    private static boolean declaresInstance(IMixinInfo source, Field destination) {
+    private static FieldNode matchingField(IMixinInfo source, Field destination, boolean wantStatic) {
         String descriptor = Type.getDescriptor(destination.getType());
+        List<FieldNode> candidates = new ArrayList<>();
         for (FieldNode field : source.getClassNode(0).fields) {
-            if (field.name.equals(destination.getName()) && field.desc.equals(descriptor)
-                    && (field.access & Opcodes.ACC_STATIC) == 0) return true;
+            if (((field.access & Opcodes.ACC_STATIC) != 0) != wantStatic) continue;
+            if (shadow(field) || !field.desc.equals(descriptor)) continue;
+            if (field.name.equals(destination.getName())) return field;
+            candidates.add(field);
         }
-        return false;
+        String name = destination.getName();
+        for (FieldNode field : candidates) {
+            // Mixin renames a conflicting @Unique field to something like fd<id>$<config>$<name>$<n>.
+            if (name.contains("$" + field.name + "$") || name.endsWith("$" + field.name) || name.startsWith(field.name + "$")) {
+                return field;
+            }
+        }
+        return null;
     }
 
-    private static boolean declaresStatic(IMixinInfo source, Field destination) {
-        String descriptor = Type.getDescriptor(destination.getType());
-        for (FieldNode field : source.getClassNode(0).fields) {
-            if (field.name.equals(destination.getName()) && field.desc.equals(descriptor)
-                    && (field.access & Opcodes.ACC_STATIC) != 0) return true;
-        }
-        return false;
+    private static boolean shadow(FieldNode field) {
+        if (field.visibleAnnotations != null && field.visibleAnnotations.stream().anyMatch(a -> a.desc.endsWith("/Shadow;"))) return true;
+        return field.invisibleAnnotations != null && field.invisibleAnnotations.stream().anyMatch(a -> a.desc.endsWith("/Shadow;"));
     }
 
-    /** Defines a renamed copy so Mixin's "mixin classes cannot be referenced directly" guard is not triggered. */
+    /**
+     * Defines a renamed copy so Mixin's "mixin classes cannot be referenced directly" guard is not triggered.
+     * The copy is made concrete (abstract methods get throwing stubs) and its {@code $self()} calls return the
+     * real target object supplied just before the constructor runs, so constructors that build state from
+     * {@code $self()} or extend a Minecraft superclass also work for existing objects.
+     */
     private static synchronized Class<?> aliasFor(IMixinInfo source) {
         String className = source.getClassName();
         Class<?> cached = ALIASES.get(className);
@@ -360,20 +442,98 @@ final class LateMixinCompat {
             }
         };
         source.getClassNode(0).accept(new ClassRemapper(writer, remapper));
+        ClassNode node = new ClassNode();
+        new ClassReader(writer.toByteArray()).accept(node, 0);
+
+        // Ask: "which class does $self() return?", add the static hand-off field and concrete stubs.
+        if (node.fields.stream().noneMatch(f -> f.name.equals(SELF_FIELD))) {
+            node.fields.add(new FieldNode(Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC, SELF_FIELD, "Ljava/lang/Object;", null, null));
+        }
+        node.access &= ~Opcodes.ACC_ABSTRACT;
+        for (MethodNode m : node.methods) {
+            if ((m.access & Opcodes.ACC_ABSTRACT) != 0) {
+                m.access &= ~Opcodes.ACC_ABSTRACT;
+                m.instructions.clear();
+                m.tryCatchBlocks.clear();
+                m.localVariables = null;
+                addDefaultReturn(m);
+            }
+            if (m.name.equals("$self") && m.desc.startsWith("()L")) {
+                setSelfBody(m, aliasInternal);
+            }
+        }
+        Set<String> targets = new HashSet<>();
+        try {
+            for (String t : source.getTargetClasses()) targets.add(t.replace('.', '/'));
+        } catch (RuntimeException ignored) {
+            // no target metadata available; $self() calls in the raw mixin (if any) will stay unresolved
+        }
+        for (String target : targets) {
+            String desc = "()L" + target + ";";
+            if (node.methods.stream().anyMatch(m -> m.name.equals("$self") && m.desc.equals(desc))) continue;
+            MethodNode self = new MethodNode(Opcodes.ACC_PUBLIC, "$self", desc, null, null);
+            setSelfBody(self, aliasInternal);
+            node.methods.add(self);
+        }
+
+        ClassWriter out = new ClassWriter(ClassWriter.COMPUTE_MAXS);
+        node.accept(out);
         // One loader per alias: an alias whose static initializer failed is unusable forever, and a retry needs a fresh copy.
-        Class<?> defined = new AliasLoader(LateMixinCompat.class.getClassLoader()).define(alias, writer.toByteArray());
+        Class<?> defined = new AliasLoader(LateMixinCompat.class.getClassLoader()).define(alias, out.toByteArray());
         ALIASES.put(className, defined);
         return defined;
     }
 
-    private static Field findStatic(Class<?> mixin, Field destination) {
-        try {
-            Field source = mixin.getDeclaredField(destination.getName());
-            if (!Modifier.isStatic(source.getModifiers()) || !source.getType().equals(destination.getType())) return null;
-            return source;
-        } catch (NoSuchFieldException e) {
-            return null;
+    private static void setSelfBody(MethodNode m, String aliasInternal) {
+        m.instructions.clear();
+        m.tryCatchBlocks.clear();
+        m.localVariables = null;
+        m.instructions.add(new FieldInsnNode(Opcodes.GETSTATIC, aliasInternal, SELF_FIELD, "Ljava/lang/Object;"));
+        String ret = m.desc.substring(3, m.desc.length() - 1);
+        if (!ret.equals("java/lang/Object")) m.instructions.add(new TypeInsnNode(Opcodes.CHECKCAST, ret));
+        m.instructions.add(new InsnNode(Opcodes.ARETURN));
+        m.maxStack = 1;
+        m.maxLocals = 1;
+    }
+
+    private static void addDefaultReturn(MethodNode m) {
+        Type ret = Type.getReturnType(m.desc);
+        switch (ret.getSort()) {
+            case Type.VOID -> m.instructions.add(new InsnNode(Opcodes.RETURN));
+            case Type.BOOLEAN, Type.BYTE, Type.CHAR, Type.SHORT, Type.INT -> {
+                m.instructions.add(new InsnNode(Opcodes.ICONST_0));
+                m.instructions.add(new InsnNode(Opcodes.IRETURN));
+            }
+            case Type.LONG -> {
+                m.instructions.add(new InsnNode(Opcodes.LCONST_0));
+                m.instructions.add(new InsnNode(Opcodes.LRETURN));
+            }
+            case Type.FLOAT -> {
+                m.instructions.add(new InsnNode(Opcodes.FCONST_0));
+                m.instructions.add(new InsnNode(Opcodes.FRETURN));
+            }
+            case Type.DOUBLE -> {
+                m.instructions.add(new InsnNode(Opcodes.DCONST_0));
+                m.instructions.add(new InsnNode(Opcodes.DRETURN));
+            }
+            default -> {
+                m.instructions.add(new InsnNode(Opcodes.ACONST_NULL));
+                m.instructions.add(new InsnNode(Opcodes.ARETURN));
+            }
         }
+    }
+
+    private static Field findField(Class<?> owner, String name, Class<?> type) {
+        for (Class<?> c = owner; c != null && c != Object.class; c = c.getSuperclass()) {
+            try {
+                Field field = c.getDeclaredField(name);
+                if (field.getType().equals(type)) return field;
+                return null;
+            } catch (NoSuchFieldException ignored) {
+                // walk up
+            }
+        }
+        return null;
     }
 
     private static void writeStatic(Field field, Object value) {
@@ -447,6 +607,9 @@ final class LateMixinCompat {
 
     private record Guard(String target, String mixin, String method, String descriptor, String field, boolean reference,
             String outer) {
+    }
+
+    private record OwnField(Field destination, FieldNode sourceField) {
     }
 
     private static final class AliasLoader extends ClassLoader {

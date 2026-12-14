@@ -26,6 +26,8 @@ public final class LiveMod {
     public final List<Object> contributions = new ArrayList<>();
     /** False after the player left the server that needed this mod; its code stays loaded but is disconnected. */
     public boolean active = true;
+    /** For a jar-in-jar library, the id of the mod whose jar contained it (null for top-level mods). */
+    public String parentId;
 
     public LiveMod(Path path, String sha256, LoaderModMetadata metadata) {
         this.path = path;

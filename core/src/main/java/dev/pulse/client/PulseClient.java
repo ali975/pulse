@@ -22,11 +22,13 @@ import dev.pulse.net.PulsePayloads;
 public final class PulseClient implements ClientModInitializer {
     @Override
     public void onInitializeClient() {
-        ClientConfigurationNetworking.registerGlobalReceiver(PulsePayloads.Manifest.TYPE,
-                (payload, context) -> Minecraft.getInstance().execute(() -> JoinFlow.onManifest(payload)));
+        ClientConfigurationNetworking.registerGlobalReceiver(PulsePayloads.Manifest.TYPE, (payload, context) -> {
+            JoinFlow.ServerIdentity identity = JoinFlow.ServerIdentity.capture(context.packetListener());
+            Minecraft.getInstance().execute(() -> JoinFlow.onManifest(payload, identity));
+        });
         ClientConfigurationNetworking.registerGlobalReceiver(PulsePayloads.FileData.TYPE,
                 (payload, context) -> JoinFlow.onFile(payload));
-        ClientConfigurationConnectionEvents.INIT.register((handler, client) -> JoinFlow.sawManifest = false);
+        ClientConfigurationConnectionEvents.INIT.register((handler, client) -> JoinFlow.onConnectionInit());
         ClientConfigurationConnectionEvents.COMPLETE.register((handler, client) -> {
             if (!JoinFlow.sawManifest) client.execute(() -> switchOffAll(client, "a server without Pulse content"));
         });

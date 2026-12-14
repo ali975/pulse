@@ -7,6 +7,7 @@ import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -16,6 +17,7 @@ import java.util.stream.Stream;
 import net.fabricmc.fabric.api.event.Event;
 import net.fabricmc.loader.impl.FabricLoaderImpl;
 import net.fabricmc.loader.impl.ModContainerImpl;
+import net.fabricmc.loader.api.metadata.ModDependency;
 import net.minecraft.resources.Identifier;
 
 import dev.pulse.PulseLog;
@@ -32,6 +34,10 @@ import dev.pulse.PulseLog;
  *
  * <p>Mods that replace a core engine part (a rendering plugin such as Sodium) are "sticky": they stay on until
  * the game is restarted, because the replaced part cannot be safely handed back.
+ *
+ * <p>Deactivation and reactivation are transactional: if a class cannot be rebuilt or a listener cannot be
+ * parked/restored, the mod stays in its previous state and the error is reported to the caller instead of
+ * leaving a half-switched mod behind.
  */
 public final class LiveSession {
     private LiveSession() {
@@ -41,10 +47,14 @@ public final class LiveSession {
     record Listener(Event<Object> event, Identifier phase, Object handler) {
     }
 
-    public record Change(int mods, int classes, int listeners, List<String> errors) {
+    public record Change(int mods, int classes, int listeners, List<String> errors, Set<String> redefined) {
         public boolean ok() {
             return errors.isEmpty();
         }
+    }
+
+    private static Change empty() {
+        return new Change(0, 0, 0, new ArrayList<>(), Set.of());
     }
 
     /** What a server asks for compared with what is loaded in this game. */
@@ -77,32 +87,60 @@ public final class LiveSession {
             }
         }
         // Inactive nested libraries of reactivated mods come back with them.
-        Set<String> wanted = wantedShaById.keySet();
+        Set<String> roots = new HashSet<>();
+        for (LiveMod mod : reactivate) roots.add(mod.id());
+        Set<String> wanted = keepClosure(roots);
         for (LiveMod mod : LiveModLoader.loaded()) {
-            if (mod.active || reactivate.contains(mod) || wanted.contains(mod.id())) continue;
-            for (LiveMod parent : List.copyOf(reactivate)) {
-                if (dependsOn(parent, mod.id())) reactivate.add(mod);
-            }
+            if (!mod.active && wanted.contains(mod.id()) && !reactivate.contains(mod)) reactivate.add(mod);
         }
         return new Plan(reactivate, conflicts);
     }
 
-    private static boolean dependsOn(LiveMod mod, String id) {
-        return mod.metadata.getDependencies().stream().anyMatch(d -> d.getModId().equals(id));
+    private static List<ModDependency> requiredDeps(LiveMod mod) {
+        List<ModDependency> out = new ArrayList<>();
+        for (ModDependency dep : mod.metadata.getDependencies()) {
+            if (dep.getKind() == ModDependency.Kind.DEPENDS) out.add(dep);
+        }
+        return out;
     }
 
-    /** Active, non-sticky live mods that a connection does not ask for. */
-    public static List<LiveMod> unwanted(Set<String> wantedIds) {
-        // A wanted mod keeps the libraries it depends on (nested jars are separate live mods).
-        Set<String> keep = new HashSet<>(wantedIds);
+    /**
+     * Everything that must stay active when the given ids stay active: their required dependencies, mods that
+     * provide those ids, and nested jar libraries of kept mods (transitively).
+     */
+    private static Set<String> keepClosure(Set<String> roots) {
+        Set<String> keep = new HashSet<>(roots);
         boolean grew = true;
         while (grew) {
             grew = false;
             for (LiveMod mod : LiveModLoader.loaded()) {
-                if (!keep.contains(mod.id()) && !sticky(mod)) continue;
-                for (var dep : mod.metadata.getDependencies()) grew |= keep.add(dep.getModId());
+                boolean kept = keep.contains(mod.id())
+                        || (mod.parentId != null && keep.contains(mod.parentId))
+                        || providesAny(mod, keep);
+                if (!kept) continue;
+                if (keep.add(mod.id())) grew = true;
+                for (ModDependency dep : requiredDeps(mod)) {
+                    if (keep.add(dep.getModId())) grew = true;
+                }
             }
         }
+        return keep;
+    }
+
+    private static boolean providesAny(LiveMod mod, Set<String> ids) {
+        for (String provided : mod.metadata.getProvides()) {
+            if (ids.contains(provided)) return true;
+        }
+        return false;
+    }
+
+    /** Active, non-sticky live mods that a connection does not ask for. */
+    public static List<LiveMod> unwanted(Set<String> wantedIds) {
+        Set<String> roots = new HashSet<>(wantedIds);
+        for (LiveMod mod : LiveModLoader.loaded()) {
+            if (mod.active && sticky(mod)) roots.add(mod.id());
+        }
+        Set<String> keep = keepClosure(roots);
         return LiveModLoader.loaded().stream().filter(m -> m.active && !sticky(m) && !keep.contains(m.id())).toList();
     }
 
@@ -115,11 +153,11 @@ public final class LiveSession {
     public static synchronized Change deactivate(Collection<LiveMod> requested) {
         // A mod is switched off completely or not at all: leaving its mixins in the classes while its listeners and
         // container are gone runs mod code against a mod that is no longer there (seen breaking Sodium's chunk meshing).
-        List<LiveMod> mods = new ArrayList<>();
         if (Boolean.getBoolean("pulse.neverSwitchOff")) {
             PulseLog.LOG.info("pulse.neverSwitchOff is set: {} mods stay on", requested.size());
-            return new Change(0, 0, 0, new ArrayList<>());
+            return empty();
         }
+        List<LiveMod> mods = new ArrayList<>();
         for (LiveMod m : requested) {
             if (!m.active || sticky(m)) continue;
             String kept = LiveMixins.keptReason(m.mixinHandles);
@@ -130,35 +168,57 @@ public final class LiveSession {
             mods.add(m);
         }
         // Mods that stay on keep everything they depend on (JEI needs its config library, for example).
-        Set<String> needed = new HashSet<>();
-        boolean grew = true;
-        while (grew) {
-            grew = false;
-            for (LiveMod m : LiveModLoader.loaded()) {
-                boolean staysOn = m.active && (!mods.contains(m) || needed.contains(m.id()));
-                if (!staysOn) continue;
-                for (var dep : m.metadata.getDependencies()) grew |= needed.add(dep.getModId());
-            }
+        Set<String> stayRoots = new HashSet<>();
+        for (LiveMod m : LiveModLoader.loaded()) {
+            if (m.active && !mods.contains(m)) stayRoots.add(m.id());
         }
+        Set<String> needed = keepClosure(stayRoots);
         mods.removeIf(m -> {
             if (!needed.contains(m.id())) return false;
             PulseLog.LOG.info("{} stays on: a mod that stays on depends on it", m);
             return true;
         });
-        List<String> errors = new ArrayList<>();
-        if (mods.isEmpty()) return new Change(0, 0, 0, errors);
+        if (mods.isEmpty()) return empty();
         LiveModLoader.loaded().stream().filter(m -> m.active && sticky(m))
                 .forEach(m -> PulseLog.LOG.info("{} replaces an engine part and stays loaded until restart", m));
 
-        int listeners = parkListeners(mods, errors);
-
+        List<String> errors = new ArrayList<>();
         List<org.spongepowered.asm.mixin.transformer.Config> handles = new ArrayList<>();
         mods.forEach(m -> handles.addAll(m.mixinHandles));
         int classes = 0;
+        Set<String> redefined = Set.of();
         if (!handles.isEmpty()) {
             LiveMixins.Outcome outcome = LiveMixins.toggle(handles, false);
-            errors.addAll(outcome.errors());
+            if (!outcome.errors().isEmpty()) {
+                errors.addAll(outcome.errors());
+                // Put the mixins back so the mods remain in their previous, consistent state.
+                try {
+                    LiveMixins.toggle(handles, true);
+                } catch (Throwable t) {
+                    errors.add("restoring mixins after a failed switch-off failed: " + LiveMixins.describe(t));
+                }
+                errors.forEach(e -> PulseLog.LOG.warn("  {}", e));
+                PulseLog.LOG.warn("Deactivation aborted: {} errors; {} mods stay active", errors.size(), mods.size());
+                return new Change(0, 0, 0, errors, Set.of());
+            }
             classes = outcome.redefined().size();
+            redefined = outcome.redefined();
+        }
+
+        int listeners = parkListeners(mods, errors);
+        if (!errors.isEmpty()) {
+            // Restore the listeners and mixins that were already moved.
+            restoreListeners(mods, errors);
+            if (!handles.isEmpty()) {
+                try {
+                    LiveMixins.toggle(handles, true);
+                } catch (Throwable t) {
+                    errors.add("restoring mixins after a failed listener removal failed: " + LiveMixins.describe(t));
+                }
+            }
+            errors.forEach(e -> PulseLog.LOG.warn("  {}", e));
+            PulseLog.LOG.warn("Deactivation aborted: {} errors; {} mods stay active", errors.size(), mods.size());
+            return new Change(0, 0, 0, errors, Set.of());
         }
 
         FabricLoaderImpl loader = FabricLoaderImpl.INSTANCE;
@@ -171,55 +231,127 @@ public final class LiveSession {
         }
         PulseLog.LOG.info("Deactivated {}: {} listeners parked, {} classes rebuilt without their mixins, {} errors",
                 mods, listeners, classes, errors.size());
-        errors.forEach(e -> PulseLog.LOG.warn("  {}", e));
-        return new Change(mods.size(), classes, listeners, errors);
+        return new Change(mods.size(), classes, listeners, errors, redefined);
     }
 
     /** Turns the given inactive mods on again, without re-running their initializers. Game thread. */
-    public static synchronized Change reactivate(Collection<LiveMod> mods) {
+    public static synchronized Change reactivate(Collection<LiveMod> requested) {
+        List<LiveMod> mods = new ArrayList<>();
+        for (LiveMod mod : requested) if (!mod.active) mods.add(mod);
+        if (mods.isEmpty()) return empty();
         List<String> errors = new ArrayList<>();
-        if (mods.isEmpty()) return new Change(0, 0, 0, errors);
+        List<org.spongepowered.asm.mixin.transformer.Config> handles = new ArrayList<>();
+        mods.forEach(m -> handles.addAll(m.mixinHandles));
+        int classes = 0;
+        Set<String> redefined = Set.of();
+        if (!handles.isEmpty()) {
+            LiveMixins.Outcome outcome = LiveMixins.toggle(handles, true);
+            if (!outcome.errors().isEmpty()) {
+                errors.addAll(outcome.errors());
+                try {
+                    LiveMixins.toggle(handles, false);
+                } catch (Throwable t) {
+                    errors.add("undoing a failed reactivation failed: " + LiveMixins.describe(t));
+                }
+                errors.forEach(e -> PulseLog.LOG.warn("  {}", e));
+                PulseLog.LOG.warn("Reactivation aborted: {} errors; {} mods stay inactive", errors.size(), mods.size());
+                return new Change(0, 0, 0, errors, Set.of());
+            }
+            classes = outcome.redefined().size();
+            redefined = outcome.redefined();
+        }
+
         FabricLoaderImpl loader = FabricLoaderImpl.INSTANCE;
         Map<String, ModContainerImpl> modMap = Reflect.get(loader, "modMap");
         List<ModContainerImpl> containers = Reflect.get(loader, "mods");
         for (LiveMod mod : mods) {
             if (!containers.contains(mod.container)) containers.add(mod.container);
-            modMap.put(mod.id(), mod.container);
-            for (String provided : mod.metadata.getProvides()) modMap.putIfAbsent(provided, mod.container);
+            if (mod.container != null) {
+                modMap.put(mod.id(), mod.container);
+                for (String provided : mod.metadata.getProvides()) modMap.putIfAbsent(provided, mod.container);
+            }
         }
 
+        int listeners = restoreListeners(mods, errors);
+        if (!errors.isEmpty()) {
+            // Undo: remove the listeners that came back, put the containers away and take the mixins out again.
+            parkListeners(mods, new ArrayList<>());
+            for (LiveMod mod : mods) {
+                if (mod.container != null) {
+                    containers.remove(mod.container);
+                    modMap.values().removeIf(c -> c == mod.container);
+                }
+            }
+            if (!handles.isEmpty()) {
+                try {
+                    LiveMixins.toggle(handles, false);
+                } catch (Throwable t) {
+                    errors.add("undoing a failed reactivation failed: " + LiveMixins.describe(t));
+                }
+            }
+            errors.forEach(e -> PulseLog.LOG.warn("  {}", e));
+            PulseLog.LOG.warn("Reactivation aborted: {} errors; {} mods stay inactive", errors.size(), mods.size());
+            return new Change(0, 0, 0, errors, Set.of());
+        }
+        for (LiveMod mod : mods) mod.active = true;
+        PulseLog.LOG.info("Reactivated {}: {} listeners restored, {} classes rebuilt, {} errors", mods, listeners, classes, errors.size());
+        return new Change(mods.size(), classes, listeners, errors, redefined);
+    }
+
+    /** Best-effort cleanup of mods whose first load failed; they are not kept as loaded. Game thread. */
+    public static synchronized void rollback(Collection<LiveMod> mods) {
+        List<String> errors = new ArrayList<>();
+        List<LiveMod> list = new ArrayList<>(mods);
         List<org.spongepowered.asm.mixin.transformer.Config> handles = new ArrayList<>();
-        mods.forEach(m -> handles.addAll(m.mixinHandles));
-        int classes = 0;
+        list.forEach(m -> handles.addAll(m.mixinHandles));
         if (!handles.isEmpty()) {
-            LiveMixins.Outcome outcome = LiveMixins.toggle(handles, true);
-            errors.addAll(outcome.errors());
-            classes = outcome.redefined().size();
+            try {
+                errors.addAll(LiveMixins.toggle(handles, false).errors());
+            } catch (Throwable t) {
+                errors.add("rolling back mixins failed: " + LiveMixins.describe(t));
+            }
         }
+        try {
+            parkListeners(list, errors);
+        } catch (Throwable t) {
+            errors.add("removing listeners during rollback failed: " + LiveMixins.describe(t));
+        }
+        FabricLoaderImpl loader = FabricLoaderImpl.INSTANCE;
+        Map<String, ModContainerImpl> modMap = Reflect.get(loader, "modMap");
+        List<ModContainerImpl> containers = Reflect.get(loader, "mods");
+        for (LiveMod mod : list) {
+            if (mod.container != null) {
+                containers.remove(mod.container);
+                modMap.values().removeIf(c -> c == mod.container);
+            }
+            mod.active = false;
+            mod.parkedListeners.clear();
+            mod.contributions.clear();
+        }
+        errors.forEach(e -> PulseLog.LOG.warn("Rollback: {}", e));
+    }
 
+    // ---- event listeners ----------------------------------------------------------------------------------
+
+    private static int restoreListeners(List<LiveMod> mods, List<String> errors) {
         int listeners = 0;
         for (LiveMod mod : mods) {
-            for (Listener l : mod.parkedListeners) {
+            for (Listener l : new ArrayList<>(mod.parkedListeners)) {
                 try {
                     l.event().register(l.phase(), l.handler());
+                    mod.parkedListeners.remove(l);
                     listeners++;
                 } catch (RuntimeException e) {
                     errors.add(mod.id() + ": restoring a listener failed: " + LiveMixins.describe(e));
                 }
             }
-            mod.parkedListeners.clear();
-            mod.active = true;
         }
-        PulseLog.LOG.info("Reactivated {}: {} listeners restored, {} classes rebuilt, {} errors", mods, listeners, classes, errors.size());
-        errors.forEach(e -> PulseLog.LOG.warn("  {}", e));
-        return new Change(mods.size(), classes, listeners, errors);
+        return listeners;
     }
-
-    // ---- event listeners ----------------------------------------------------------------------------------
 
     @SuppressWarnings("unchecked")
     private static int parkListeners(List<LiveMod> mods, List<String> errors) {
-        Map<String, LiveMod> owners = new java.util.HashMap<>();
+        Map<String, LiveMod> owners = new HashMap<>();
         for (LiveMod mod : mods) {
             for (String cls : classNames(mod, errors)) owners.putIfAbsent(cls, mod);
         }
@@ -297,7 +429,7 @@ public final class LiveSession {
                 Stream<java.nio.file.Path> files = Files.walk(fs.getPath("/"))) {
             files.map(Object::toString).filter(p -> p.endsWith(".class") && !p.startsWith("/META-INF/"))
                     .forEach(p -> names.add(p.substring(1, p.length() - 6).replace('/', '.')));
-        } catch (IOException e) {
+        } catch (IOException | RuntimeException e) {
             errors.add(mod.id() + ": cannot list classes: " + e.getMessage());
         }
         return names;

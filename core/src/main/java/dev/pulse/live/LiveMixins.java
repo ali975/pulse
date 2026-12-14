@@ -1,7 +1,9 @@
 package dev.pulse.live;
 
 import java.lang.instrument.ClassDefinition;
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -13,7 +15,12 @@ import java.util.Set;
 
 import net.fabricmc.loader.impl.launch.FabricLauncher;
 import net.fabricmc.loader.impl.launch.FabricLauncherBase;
+import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.Opcodes;
+import org.objectweb.asm.Type;
+import org.objectweb.asm.tree.ClassNode;
+import org.objectweb.asm.tree.FieldNode;
+import org.objectweb.asm.tree.MethodNode;
 import org.spongepowered.asm.mixin.FabricUtil;
 import org.spongepowered.asm.mixin.MixinEnvironment;
 import org.spongepowered.asm.mixin.Mixins;
@@ -35,6 +42,8 @@ import dev.pulse.PulseLog;
 public final class LiveMixins {
     /** Pre-mixin bytes of every class Pulse has redefined, so the original can be restored. */
     private static final Map<String, byte[]> ORIGINALS = new HashMap<>();
+    /** Configs Pulse registered that are currently enabled in Mixin's processor. */
+    private static final Set<Config> ACTIVE = new HashSet<>();
 
     private LiveMixins() {
     }
@@ -56,13 +65,22 @@ public final class LiveMixins {
             config.decorate(FabricUtil.KEY_COMPATIBILITY, compatibility);
             added.add(handle);
         }
+        for (String name : configNames) {
+            boolean present = Mixins.getConfigs().stream().anyMatch(handle -> {
+                String configured = handle.getName();
+                return configured != null && (configured.equals(name) || configured.endsWith("/" + name));
+            });
+            if (!present) {
+                throw new IllegalStateException("mixin config was not accepted (missing or unreadable): " + name);
+            }
+        }
         return added;
     }
 
     /**
      * Selects all pending configs and re-transforms already loaded targets.
      *
-     * @param added       configs returned by {@link #register}
+     * @param added        configs returned by {@link #register}
      * @param extraTargets classes that must be rebuilt for other reasons (new class tweaker entries)
      */
     public static Outcome apply(List<Config> added, Set<String> extraTargets) {
@@ -102,16 +120,45 @@ public final class LiveMixins {
             }
 
             for (Config handle : added) {
+                checkPrepared(handle, errors);
                 IMixinConfig config = handle.getConfig();
                 Set<String> configTargets = config.getTargets();
                 targets.addAll(configTargets);
                 mixinCount += Reflect.<Integer>call(config, "getMixinCount", new Class<?>[0]);
             }
+            ACTIVE.addAll(added);
         }
 
-        Map<String, List<IMixinInfo>> sources = mixinSources(added, targets);
-        Set<String> redefined = retransform(targets, transformer, processor, sources, errors);
+        Map<String, List<IMixinInfo>> sources = mixinSources(ACTIVE, targets);
+        Set<String> redefined = retransform(targets, transformer, processor, sources, errors, true, true);
         return new Outcome(added.size(), mixinCount, redefined, errors);
+    }
+
+    /**
+     * Mixin drops invalid mixins silently when a config is not "required" (which is the case while preparing a
+     * late config). Compare the number of declared mixins with the number that survived preparation so a broken
+     * injector is reported instead of pretending the load succeeded.
+     */
+    private static void checkPrepared(Config handle, List<String> errors) {
+        Object config = handle.getConfig();
+        try {
+            if (Reflect.get(config, "plugin") != null) return; // plugins can legitimately filter mixins
+            int expected = sizeOf(Reflect.get(config, "mixinClasses"));
+            String side = String.valueOf(MixinEnvironment.getCurrentEnvironment().getSide());
+            if (side.equals("CLIENT")) expected += sizeOf(Reflect.get(config, "mixinClassesClient"));
+            else if (side.equals("SERVER")) expected += sizeOf(Reflect.get(config, "mixinClassesServer"));
+            int actual = sizeOf(Reflect.get(config, "mixins"));
+            if (actual < expected) {
+                errors.add(handle.getName() + ": " + (expected - actual) + " of " + expected
+                        + " mixins were rejected during preparation (see log)");
+            }
+        } catch (Throwable t) {
+            PulseLog.LOG.debug("Cannot check prepared mixins of {}: {}", handle.getName(), t.toString());
+        }
+    }
+
+    private static int sizeOf(Object list) {
+        return list instanceof Collection<?> collection ? collection.size() : 0;
     }
 
     /**
@@ -133,15 +180,17 @@ public final class LiveMixins {
                 if (enable) {
                     if (!REMOVED.remove(handle)) continue; // was kept in place, nothing to put back
                     if (!configs.contains(config)) configs.add(config);
+                    ACTIVE.add(handle);
                 } else {
                     if (REMOVED.contains(handle)) continue;
-                    String reason = KEEP_STRUCTURAL ? structural(handle) : null;
+                    String reason = structural(handle);
                     if (reason != null) {
                         PulseLog.LOG.info("Keeping {} applied while its mod is off: {}", handle.getName(), reason);
                         continue;
                     }
                     configs.remove(config);
                     REMOVED.add(handle);
+                    ACTIVE.remove(handle);
                 }
                 changed.add(handle);
                 // getTargets() is wider than this config's own mixins; rebuild only classes it really mixes into.
@@ -152,18 +201,18 @@ public final class LiveMixins {
                 mixinCount += Reflect.<Integer>call(config, "getMixinCount", new Class<?>[0]);
             }
         }
-        Map<String, List<IMixinInfo>> sources = enable ? mixinSources(changed, targets) : Map.of();
-        Set<String> redefined = retransform(targets, transformer, processor, sources, errors);
+        // Guards and field catch-up must consider every mixin that is still active on a rebuilt class, not only
+        // the configs that changed in this call; otherwise rebuilding for another mod drops earlier guard code.
+        Map<String, List<IMixinInfo>> sources = mixinSources(ACTIVE, targets);
+        Set<String> redefined = retransform(targets, transformer, processor, sources, errors, enable, false);
         return new Outcome(changed.size(), mixinCount, redefined, errors);
     }
 
     /** Configs taken out of the processor by {@link #toggle}. */
     private static final Set<Config> REMOVED = new HashSet<>();
 
-    /**
-     * Null if every config can be taken out of the loaded classes, otherwise the first reason why not. */
+    /** Null if every config can be taken out of the loaded classes, otherwise the first reason why not. */
     public static String keptReason(List<Config> handles) {
-        if (!KEEP_STRUCTURAL) return null; // members are kept by keepShape(), so every config can be switched off
         for (Config handle : handles) {
             String reason = structural(handle);
             if (reason != null) return handle.getName() + ": " + reason;
@@ -181,22 +230,29 @@ public final class LiveMixins {
             try {
                 List<IMixinInfo> infos = Reflect.call(config, "getMixinsFor", new Class<?>[]{String.class}, c.getName());
                 if (infos == null || infos.isEmpty()) continue;
+                boolean tracked = CURRENT.containsKey(c.getName());
+                if (!tracked) {
+                    // Loaded lazily after the config was selected (Mixin transformed it on load); Pulse has no
+                    // previous shape for it, so switching off could remove members from a running class.
+                    return c.getName() + " loaded after its mixins were applied";
+                }
+                if (!KEEP_STRUCTURAL) continue; // members are kept by keepShape(), so tracked classes can switch off
                 if (c.isEnum()) return c.getName() + " is an enum";
                 byte[] original = launcher.getClassByteArray(c.getName(), true);
                 if (original == null) return c.getName() + ": original bytes unavailable";
                 Set<String> originalFields = new HashSet<>();
-                new org.objectweb.asm.ClassReader(original).accept(new org.objectweb.asm.ClassVisitor(org.objectweb.asm.Opcodes.ASM9) {
+                new ClassReader(original).accept(new org.objectweb.asm.ClassVisitor(Opcodes.ASM9) {
                     @Override
                     public org.objectweb.asm.FieldVisitor visitField(int access, String name, String descriptor, String signature, Object value) {
                         originalFields.add(name);
                         return null;
                     }
-                }, org.objectweb.asm.ClassReader.SKIP_CODE);
+                }, ClassReader.SKIP_CODE);
                 Set<String> present = new HashSet<>();
                 for (Field f : c.getDeclaredFields()) present.add(f.getName());
                 // Only fields this config's own mixins add (fields declared in the mixin class that are not @Shadow).
                 for (IMixinInfo info : infos) {
-                    for (org.objectweb.asm.tree.FieldNode field : info.getClassNode(0).fields) {
+                    for (FieldNode field : info.getClassNode(0).fields) {
                         boolean shadow = field.visibleAnnotations != null && field.visibleAnnotations.stream()
                                 .anyMatch(a -> a.desc.endsWith("/Shadow;"));
                         if (field.invisibleAnnotations != null && field.invisibleAnnotations.stream().anyMatch(a -> a.desc.endsWith("/Shadow;"))) shadow = true;
@@ -217,9 +273,9 @@ public final class LiveMixins {
         return null;
     }
 
-    private static Map<String, List<IMixinInfo>> mixinSources(List<Config> added, Set<String> targets) {
+    private static Map<String, List<IMixinInfo>> mixinSources(Collection<Config> configs, Set<String> targets) {
         Map<String, List<IMixinInfo>> sources = new HashMap<>();
-        for (Config handle : added) {
+        for (Config handle : configs) {
             Object config = handle.getConfig();
             for (String target : targets) {
                 List<IMixinInfo> infos = Reflect.call(config, "getMixinsFor", new Class<?>[]{String.class}, target);
@@ -231,7 +287,7 @@ public final class LiveMixins {
 
     /** Rebuilds the given classes if they are loaded. Classes that are not loaded yet pick the changes up on load. */
     public static Set<String> retransform(Set<String> targets, IMixinTransformer transformer, Object processor,
-            Map<String, List<IMixinInfo>> sources, List<String> errors) {
+            Map<String, List<IMixinInfo>> sources, List<String> errors, boolean catchUp, boolean firstLoad) {
         Set<String> redefined = new LinkedHashSet<>();
         if (targets.isEmpty()) return redefined;
         FabricLauncher launcher = FabricLauncherBase.getLauncher();
@@ -256,11 +312,12 @@ public final class LiveMixins {
                 byte[] rebuilt = transformer.transformClassBytes(name, name, original);
                 rebuilt = LateMixinCompat.addInstanceGuards(name, original, rebuilt, sources.getOrDefault(name, List.of()));
                 rebuilt = keepAccess(e.getValue(), rebuilt);
-                rebuilt = keepShape(name, rebuilt);
+                rebuilt = keepShape(name, rebuilt, e.getValue());
                 if (e.getValue().isEnum() && changesFields(e.getValue(), rebuilt)) {
                     // Redefining an enum with a new field layout corrupts its constants (seen: Direction.NORTH.name()
                     // became "north", which broke every switch over Direction). Leave such enums as they are.
-                    PulseLog.LOG.warn("Not rebuilding enum {}: its new mixins would add fields to a loaded enum; those mixins stay unapplied until restart", name);
+                    PulseLog.LOG.warn("Not rebuilding enum {}: its mixins would add fields to a loaded enum; those mixins stay unapplied until restart", name);
+                    errors.add(name + ": mixins would add fields to a loaded enum; they stay unapplied until restart");
                     continue;
                 }
                 ORIGINALS.putIfAbsent(name, original);
@@ -274,7 +331,7 @@ public final class LiveMixins {
         }
 
         // One batch first: every redefinition is a VM-wide safepoint that throws away compiled code, so a batch
-        // of 200 classes is far faster (and far gentler on the VM) than 200 single redefinitions. If the batch is
+        // of 200 classes is far faster and far gentler on the VM than 200 single redefinitions. If the batch is
         // rejected, fall back to one by one so a single bad class cannot block the rest.
         List<ClassDefinition> done = new ArrayList<>();
         LivePump.tick();
@@ -318,14 +375,28 @@ public final class LiveMixins {
             pending = failed;
         }
         failures.values().forEach(errors::addAll);
-        LivePool pool = null;
-        for (ClassDefinition definition : done) {
-            String name = definition.getDefinitionClass().getName();
-            Set<String> before = fieldsBefore.getOrDefault(name, Set.of());
-            if (!LateMixinCompat.addsInstanceFields(definition.getDefinitionClass(), before)) continue;
-            if (pool == null) pool = LivePool.collect(); // walked once, only when some mixin added instance fields
-            LateMixinCompat.initializeInstanceFields(definition.getDefinitionClass(), before,
-                    sources.getOrDefault(name, List.of()), pool);
+        if (catchUp) {
+            LivePool pool = null;
+            for (ClassDefinition definition : done) {
+                String name = definition.getDefinitionClass().getName();
+                Class<?> clazz = definition.getDefinitionClass();
+                Set<String> before = fieldsBefore.getOrDefault(name, Set.of());
+                List<IMixinInfo> own = sources.getOrDefault(name, List.of());
+                List<Field> added = LateMixinCompat.addedInstanceFields(clazz, before);
+                List<Field> watch;
+                if (firstLoad) {
+                    watch = added;
+                    if (watch.isEmpty() && !LateMixinCompat.hasConstructorInjections(own)) continue;
+                } else {
+                    // Reactivation with kept-shape fields: those fields are already declared, but objects
+                    // constructed while the mod was off still hold defaults and need catch-up.
+                    watch = LateMixinCompat.mixinInstanceFields(clazz, own);
+                    if (watch.isEmpty() && added.isEmpty()) continue;
+                    if (watch.isEmpty()) watch = added;
+                }
+                if (pool == null) pool = LivePool.collect(); // walked once, only when catch-up is needed
+                LateMixinCompat.initializeInstanceFields(clazz, watch, own, pool, firstLoad);
+            }
         }
         for (ClassDefinition definition : done) redefined.add(definition.getDefinitionClass().getName());
         return redefined;
@@ -337,11 +408,11 @@ public final class LiveMixins {
      */
     private static byte[] keepAccess(Class<?> loaded, byte[] rebuilt) {
         Map<String, Integer> current = new HashMap<>();
-        for (var m : loaded.getDeclaredMethods()) current.put(m.getName() + org.objectweb.asm.Type.getMethodDescriptor(m), m.getModifiers());
-        for (var c : loaded.getDeclaredConstructors()) current.put("<init>" + org.objectweb.asm.Type.getConstructorDescriptor(c), c.getModifiers());
+        for (var m : loaded.getDeclaredMethods()) current.put(m.getName() + Type.getMethodDescriptor(m), m.getModifiers());
+        for (var c : loaded.getDeclaredConstructors()) current.put("<init>" + Type.getConstructorDescriptor(c), c.getModifiers());
         for (var f : loaded.getDeclaredFields()) current.put("F" + f.getName(), f.getModifiers());
-        org.objectweb.asm.ClassReader reader = new org.objectweb.asm.ClassReader(rebuilt);
-        org.objectweb.asm.tree.ClassNode node = new org.objectweb.asm.tree.ClassNode();
+        ClassReader reader = new ClassReader(rebuilt);
+        ClassNode node = new ClassNode();
         reader.accept(node, 0);
         boolean[] changed = {false};
         java.util.function.BiFunction<Integer, Integer, Integer> widen = (access, live) -> {
@@ -360,14 +431,18 @@ public final class LiveMixins {
             if (live != null) f.access = widen.apply(f.access, live);
         }
         if (!changed[0]) return rebuilt;
-        org.objectweb.asm.ClassWriter writer = new org.objectweb.asm.ClassWriter(reader, 0);
+        ClassWriter writer = new ClassWriter(reader, 0);
         node.accept(writer);
         PulseLog.LOG.info("Kept the running access level of members in {}", loaded.getName());
         return writer.toByteArray();
     }
 
-    /** Old behaviour: keep a mod on until restart when its mixins added members to loaded classes. */
-    private static final boolean KEEP_STRUCTURAL = Boolean.getBoolean("pulse.keepStructuralMixins");
+    /**
+     * Default: keep a mod on until restart when its mixins added members to loaded classes (the long-tested
+     * behaviour). -Dpulse.keepStructuralMixins=false opts into keepShape(), which preserves the member shape and
+     * switches such mods off; classes loaded lazily after the mixins arrived still keep their mod on.
+     */
+    private static final boolean KEEP_STRUCTURAL = Boolean.parseBoolean(System.getProperty("pulse.keepStructuralMixins", "true"));
 
     /** The bytes Pulse last gave each class it redefined. */
     private static final Map<String, byte[]> CURRENT = new HashMap<>();
@@ -378,13 +453,18 @@ public final class LiveMixins {
      * injected into existing methods goes away. Removing members from a class with live objects and compiled code
      * crashed the VM in testing; keeping the shape makes the change an ordinary method-body redefinition.
      */
-    static byte[] keepShape(String name, byte[] rebuilt) {
+    static byte[] keepShape(String name, byte[] rebuilt, Class<?> loaded) {
         byte[] previous = CURRENT.get(name);
-        if (previous == null) return rebuilt;
-        org.objectweb.asm.tree.ClassNode before = new org.objectweb.asm.tree.ClassNode();
-        new org.objectweb.asm.ClassReader(previous).accept(before, 0);
-        org.objectweb.asm.ClassReader reader = new org.objectweb.asm.ClassReader(rebuilt);
-        org.objectweb.asm.tree.ClassNode after = new org.objectweb.asm.tree.ClassNode();
+        if (previous == null) {
+            if (loaded != null && removesMembers(loaded, rebuilt)) {
+                throw new IllegalStateException("class was transformed while loaded and would lose members on redefinition");
+            }
+            return rebuilt;
+        }
+        ClassNode before = new ClassNode();
+        new ClassReader(previous).accept(before, 0);
+        ClassReader reader = new ClassReader(rebuilt);
+        ClassNode after = new ClassNode();
         reader.accept(after, 0);
         int kept = 0;
         Set<String> fields = new HashSet<>();
@@ -392,7 +472,7 @@ public final class LiveMixins {
         for (var f : before.fields) {
             if (fields.add(f.name + f.desc)) {
                 // No initial value: a kept static keeps its current value through the redefinition.
-                after.fields.add(new org.objectweb.asm.tree.FieldNode(f.access, f.name, f.desc, f.signature, null));
+                after.fields.add(new FieldNode(f.access, f.name, f.desc, f.signature, null));
                 kept++;
             }
         }
@@ -411,23 +491,46 @@ public final class LiveMixins {
             }
         }
         if (kept == 0) return rebuilt;
-        org.objectweb.asm.ClassWriter writer = new org.objectweb.asm.ClassWriter(0);
+        ClassWriter writer = new ClassWriter(0);
         after.accept(writer);
         PulseLog.LOG.debug("Kept {} member(s) of {} that its switched-off mixins had added", kept, name);
         return writer.toByteArray();
     }
 
+    private static boolean removesMembers(Class<?> live, byte[] rebuilt) {
+        ClassNode node = new ClassNode();
+        new ClassReader(rebuilt).accept(node, ClassReader.SKIP_CODE);
+        Set<String> nextFields = new HashSet<>();
+        for (FieldNode f : node.fields) nextFields.add(f.name + ":" + f.desc);
+        for (Field f : live.getDeclaredFields()) {
+            if (!nextFields.contains(f.getName() + ":" + Type.getDescriptor(f.getType()))) return true;
+        }
+        Set<String> nextMethods = new HashSet<>();
+        for (MethodNode m : node.methods) nextMethods.add(m.name + m.desc);
+        for (Method m : live.getDeclaredMethods()) {
+            if (!nextMethods.contains(m.getName() + Type.getMethodDescriptor(m))) return true;
+        }
+        for (Constructor<?> c : live.getDeclaredConstructors()) {
+            if (!nextMethods.contains("<init>" + Type.getConstructorDescriptor(c))) return true;
+        }
+        Set<String> nextInterfaces = new HashSet<>(node.interfaces);
+        for (Class<?> iface : live.getInterfaces()) {
+            if (!nextInterfaces.contains(Type.getInternalName(iface))) return true;
+        }
+        return false;
+    }
+
     private static boolean changesFields(Class<?> loaded, byte[] rebuilt) {
         Set<String> now = new HashSet<>();
-        for (Field f : loaded.getDeclaredFields()) now.add(f.getName() + ":" + org.objectweb.asm.Type.getDescriptor(f.getType()));
+        for (Field f : loaded.getDeclaredFields()) now.add(f.getName() + ":" + Type.getDescriptor(f.getType()));
         Set<String> next = new HashSet<>();
-        new org.objectweb.asm.ClassReader(rebuilt).accept(new org.objectweb.asm.ClassVisitor(Opcodes.ASM9) {
+        new ClassReader(rebuilt).accept(new org.objectweb.asm.ClassVisitor(Opcodes.ASM9) {
             @Override
             public org.objectweb.asm.FieldVisitor visitField(int access, String name, String descriptor, String signature, Object value) {
                 next.add(name + ":" + descriptor);
                 return null;
             }
-        }, org.objectweb.asm.ClassReader.SKIP_CODE);
+        }, ClassReader.SKIP_CODE);
         return !now.equals(next);
     }
 

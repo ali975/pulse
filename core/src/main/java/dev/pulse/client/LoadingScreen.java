@@ -4,19 +4,26 @@ import java.util.ArrayList;
 import java.util.List;
 
 import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 
-/** "Loading content" screen shown while the server's mods are downloaded and loaded. */
+/** "Loading content" screen shown while the server's mods are downloaded and loaded. It can be cancelled. */
 public final class LoadingScreen extends Screen {
     private final String server;
     private volatile String stage = "Preparing";
     private volatile float progress;
     private final List<String> lines = new ArrayList<>();
+    private Runnable cancelAction;
+    private boolean cancelRequested;
 
     public LoadingScreen(String server) {
         super(Component.literal("Loading content"));
         this.server = server;
+    }
+
+    public void setCancelAction(Runnable cancelAction) {
+        this.cancelAction = cancelAction;
     }
 
     public void stage(String stage, float progress) {
@@ -31,9 +38,30 @@ public final class LoadingScreen extends Screen {
         }
     }
 
+    private void cancel() {
+        if (cancelRequested) return;
+        cancelRequested = true;
+        Runnable action = cancelAction;
+        if (action != null) action.run();
+    }
+
+    @Override
+    protected void init() {
+        if (cancelAction != null) {
+            int cx = width / 2;
+            addRenderableWidget(Button.builder(Component.literal("Cancel"), b -> cancel())
+                    .bounds(cx - 50, height - 34, 100, 20).build());
+        }
+    }
+
     @Override
     public boolean shouldCloseOnEsc() {
-        return false;
+        return cancelAction != null;
+    }
+
+    @Override
+    public void onClose() {
+        cancel();
     }
 
     @Override
@@ -61,6 +89,9 @@ public final class LoadingScreen extends Screen {
                 g.centeredText(font, line, cx, ly, 0xFF7F8C97);
                 ly += 11;
             }
+        }
+        if (cancelAction != null) {
+            g.centeredText(font, "Esc or Cancel stops waiting", cx, height - 50, 0xFF7F8C97);
         }
     }
 }
