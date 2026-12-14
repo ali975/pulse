@@ -135,7 +135,7 @@ public final class LiveMixins {
                     if (!configs.contains(config)) configs.add(config);
                 } else {
                     if (REMOVED.contains(handle)) continue;
-                    String reason = structural(handle);
+                    String reason = KEEP_STRUCTURAL ? structural(handle) : null;
                     if (reason != null) {
                         PulseLog.LOG.info("Keeping {} applied while its mod is off: {}", handle.getName(), reason);
                         continue;
@@ -161,12 +161,9 @@ public final class LiveMixins {
     private static final Set<Config> REMOVED = new HashSet<>();
 
     /**
-     * Why a config's mixins must stay in place when its mod is switched off, or null if they can be removed.
-     * Taking fields out of a class that has live objects and compiled code (or touching an enum) crashed
-     * JetBrains Runtime in testing (C2 compiler crash, broken enum switches), so such configs are kept.
-     */
-    /** Null if every config can be taken out of the loaded classes, otherwise the first reason why not. */
+     * Null if every config can be taken out of the loaded classes, otherwise the first reason why not. */
     public static String keptReason(List<Config> handles) {
+        if (!KEEP_STRUCTURAL) return null; // members are kept by keepShape(), so every config can be switched off
         for (Config handle : handles) {
             String reason = structural(handle);
             if (reason != null) return handle.getName() + ": " + reason;
@@ -259,6 +256,7 @@ public final class LiveMixins {
                 byte[] rebuilt = transformer.transformClassBytes(name, name, original);
                 rebuilt = LateMixinCompat.addInstanceGuards(name, original, rebuilt, sources.getOrDefault(name, List.of()));
                 rebuilt = keepAccess(e.getValue(), rebuilt);
+                rebuilt = keepShape(name, rebuilt);
                 if (e.getValue().isEnum() && changesFields(e.getValue(), rebuilt)) {
                     // Redefining an enum with a new field layout corrupts its constants (seen: Direction.NORTH.name()
                     // became "north", which broke every switch over Direction). Leave such enums as they are.
@@ -283,6 +281,7 @@ public final class LiveMixins {
         try {
             Instr.redefine(definitions);
             done.addAll(definitions);
+            for (ClassDefinition d : definitions) CURRENT.put(d.getDefinitionClass().getName(), d.getDefinitionClassFile());
         } catch (Throwable batch) {
             PulseLog.LOG.warn("Batch redefinition of {} classes failed ({}); retrying one by one", definitions.size(), describe(batch));
             for (ClassDefinition definition : definitions) {
@@ -290,6 +289,7 @@ public final class LiveMixins {
                 try {
                     Instr.redefine(List.of(definition));
                     done.add(definition);
+                    CURRENT.put(definition.getDefinitionClass().getName(), definition.getDefinitionClassFile());
                 } catch (Throwable t) {
                     errors.add(definition.getDefinitionClass().getName() + ": redefinition failed: " + describe(t));
                     PulseLog.LOG.error("Redefining {} failed", definition.getDefinitionClass().getName(), t);
@@ -318,10 +318,14 @@ public final class LiveMixins {
             pending = failed;
         }
         failures.values().forEach(errors::addAll);
+        LivePool pool = null;
         for (ClassDefinition definition : done) {
             String name = definition.getDefinitionClass().getName();
-            LateMixinCompat.initializeInstanceFields(definition.getDefinitionClass(), fieldsBefore.getOrDefault(name, Set.of()),
-                    sources.getOrDefault(name, List.of()));
+            Set<String> before = fieldsBefore.getOrDefault(name, Set.of());
+            if (!LateMixinCompat.addsInstanceFields(definition.getDefinitionClass(), before)) continue;
+            if (pool == null) pool = LivePool.collect(); // walked once, only when some mixin added instance fields
+            LateMixinCompat.initializeInstanceFields(definition.getDefinitionClass(), before,
+                    sources.getOrDefault(name, List.of()), pool);
         }
         for (ClassDefinition definition : done) redefined.add(definition.getDefinitionClass().getName());
         return redefined;
@@ -359,6 +363,57 @@ public final class LiveMixins {
         org.objectweb.asm.ClassWriter writer = new org.objectweb.asm.ClassWriter(reader, 0);
         node.accept(writer);
         PulseLog.LOG.info("Kept the running access level of members in {}", loaded.getName());
+        return writer.toByteArray();
+    }
+
+    /** Old behaviour: keep a mod on until restart when its mixins added members to loaded classes. */
+    private static final boolean KEEP_STRUCTURAL = Boolean.getBoolean("pulse.keepStructuralMixins");
+
+    /** The bytes Pulse last gave each class it redefined. */
+    private static final Map<String, byte[]> CURRENT = new HashMap<>();
+
+    /**
+     * A running class never loses members: fields, methods and interfaces that the previous version had (added by
+     * mixins of a mod that is now being switched off) are carried over unchanged. Only the behaviour the mixins
+     * injected into existing methods goes away. Removing members from a class with live objects and compiled code
+     * crashed the VM in testing; keeping the shape makes the change an ordinary method-body redefinition.
+     */
+    static byte[] keepShape(String name, byte[] rebuilt) {
+        byte[] previous = CURRENT.get(name);
+        if (previous == null) return rebuilt;
+        org.objectweb.asm.tree.ClassNode before = new org.objectweb.asm.tree.ClassNode();
+        new org.objectweb.asm.ClassReader(previous).accept(before, 0);
+        org.objectweb.asm.ClassReader reader = new org.objectweb.asm.ClassReader(rebuilt);
+        org.objectweb.asm.tree.ClassNode after = new org.objectweb.asm.tree.ClassNode();
+        reader.accept(after, 0);
+        int kept = 0;
+        Set<String> fields = new HashSet<>();
+        for (var f : after.fields) fields.add(f.name + f.desc);
+        for (var f : before.fields) {
+            if (fields.add(f.name + f.desc)) {
+                // No initial value: a kept static keeps its current value through the redefinition.
+                after.fields.add(new org.objectweb.asm.tree.FieldNode(f.access, f.name, f.desc, f.signature, null));
+                kept++;
+            }
+        }
+        Set<String> methods = new HashSet<>();
+        for (var m : after.methods) methods.add(m.name + m.desc);
+        for (var m : before.methods) {
+            if (!m.name.equals("<clinit>") && methods.add(m.name + m.desc)) {
+                after.methods.add(m);
+                kept++;
+            }
+        }
+        for (String i : before.interfaces) {
+            if (!after.interfaces.contains(i)) {
+                after.interfaces.add(i);
+                kept++;
+            }
+        }
+        if (kept == 0) return rebuilt;
+        org.objectweb.asm.ClassWriter writer = new org.objectweb.asm.ClassWriter(0);
+        after.accept(writer);
+        PulseLog.LOG.debug("Kept {} member(s) of {} that its switched-off mixins had added", kept, name);
         return writer.toByteArray();
     }
 

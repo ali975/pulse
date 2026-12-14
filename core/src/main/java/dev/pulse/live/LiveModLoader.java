@@ -148,6 +148,14 @@ public final class LiveModLoader {
                 }
             }
         }
+        // Mods that need things a running game cannot get (new constants in an enum the game already loaded) are
+        // refused before anything is touched: applying the rest of their mixins would crash the game later.
+        if (env != null) {
+            for (LiveMod mod : batch.values()) {
+                String why = StartupOnly.reason(mod.path, mod.metadata.getMixinConfigs(env));
+                if (why != null) errors.add(mod.name() + " can only be loaded when Minecraft starts: " + why);
+            }
+        }
         if (!errors.isEmpty()) {
             return new Report(List.of(), null, Map.of(), errors, elapsed(start));
         }
@@ -263,7 +271,7 @@ public final class LiveModLoader {
         if (lateRenderer) replaceIndigoRenderer();
         Map<String, List<net.minecraft.resources.Identifier>> registered;
         EventReplay replay = EventReplay.snapshot();
-        try (LiveRegistries registries = LiveRegistries.open()) {
+        try (LatePictureInPicture pip = LatePictureInPicture.open(); LiveRegistries registries = LiveRegistries.open()) {
             for (LiveMod mod : ordered) {
                 progress.accept("Initializing " + mod.name());
                 run(mod, "preLaunch", PreLaunchEntrypoint.class, PreLaunchEntrypoint::onPreLaunch);

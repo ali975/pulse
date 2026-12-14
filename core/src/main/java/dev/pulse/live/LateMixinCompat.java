@@ -186,21 +186,20 @@ final class LateMixinCompat {
      * ones that matter, so for each of them the mixin's own constructor runs on a renamed copy and the fresh field
      * values are copied over. Only fields that are still at their default value are written.
      */
-    static void initializeInstanceFields(Class<?> target, Set<String> before, List<IMixinInfo> sources) {
+    static boolean addsInstanceFields(Class<?> target, Set<String> before) {
+        for (Field field : target.getDeclaredFields()) {
+            if (!Modifier.isStatic(field.getModifiers()) && !before.contains(key(field))) return true;
+        }
+        return false;
+    }
+
+    static void initializeInstanceFields(Class<?> target, Set<String> before, List<IMixinInfo> sources, LivePool pool) {
         List<Field> added = new ArrayList<>();
         for (Field field : target.getDeclaredFields()) {
             if (!Modifier.isStatic(field.getModifiers()) && !before.contains(key(field))) added.add(field);
         }
         if (added.isEmpty()) return;
-        List<Object> existing = new ArrayList<>();
-        try {
-            for (var registry : net.minecraft.core.registries.BuiltInRegistries.REGISTRY) {
-                for (Object value : registry) if (target.isInstance(value)) existing.add(value);
-            }
-        } catch (Throwable t) {
-            PulseLog.LOG.warn("Cannot list registered {} objects: {}", target.getName(), LiveMixins.describe(t));
-            return;
-        }
+        List<Object> existing = pool.instancesOf(target);
         if (existing.isEmpty()) return;
         int written = 0;
         for (IMixinInfo source : sources) {
@@ -235,9 +234,90 @@ final class LateMixinCompat {
                 PulseLog.LOG.warn("Cannot initialize fields of {} on existing {} objects: {}", source.getName(), target.getName(), LiveMixins.describe(t));
             }
         }
-        if (written > 0) {
-            PulseLog.LOG.info("Late mixin safety: initialized {} instance field value(s) on {} existing {} objects", written, existing.size(), target.getName());
+        int replayed = replayConstructorInjections(target, added, sources, existing, pool);
+        if (written > 0 || replayed > 0) {
+            PulseLog.LOG.info("Late mixin safety: {} instance field value(s) and {} constructor hook(s) caught up on {} existing {} objects",
+                    written, replayed, existing.size(), target.getName());
         }
+    }
+
+    /**
+     * Some mixins set their fields from an {@code @Inject} into the target's constructor (BadOptimizations stores a
+     * probe this way). Objects built earlier never ran it. The merged handler is called once per object whose added
+     * fields are still empty, with the constructor's arguments taken from the live pool when each type has exactly
+     * one live instance. Objects whose arguments cannot be found are left alone.
+     */
+    private static int replayConstructorInjections(Class<?> target, List<Field> added, List<IMixinInfo> sources,
+                                                   List<Object> existing, LivePool pool) {
+        int replayed = 0;
+        for (IMixinInfo source : sources) {
+            for (MethodNode m : source.getClassNode(0).methods) {
+                if (!injectsIntoConstructor(m)) continue;
+                java.lang.reflect.Method handler = mergedHandler(target, m);
+                if (handler == null) continue;
+                Class<?>[] params = handler.getParameterTypes();
+                if (params.length == 0 || params[params.length - 1] != org.spongepowered.asm.mixin.injection.callback.CallbackInfo.class) continue;
+                Object[] args = new Object[params.length];
+                boolean resolved = true;
+                for (int i = 0; i < params.length - 1 && resolved; i++) {
+                    if (params[i].isPrimitive()) resolved = false;
+                    else resolved = (args[i] = pool.single(params[i])) != null;
+                }
+                if (!resolved) {
+                    PulseLog.LOG.debug("Constructor hook {} not replayed: arguments not found", handler.getName());
+                    continue;
+                }
+                args[params.length - 1] = new org.spongepowered.asm.mixin.injection.callback.CallbackInfo("<init>", false);
+                handler.setAccessible(true);
+                for (Object object : existing) {
+                    try {
+                        if (!anyDefault(object, added)) continue;
+                        handler.invoke(object, args);
+                        replayed++;
+                    } catch (Throwable t) {
+                        PulseLog.LOG.warn("Cannot replay constructor hook {} on {}: {}", handler.getName(), target.getName(), LiveMixins.describe(t));
+                        break;
+                    }
+                }
+            }
+        }
+        return replayed;
+    }
+
+    private static boolean injectsIntoConstructor(MethodNode m) {
+        List<org.objectweb.asm.tree.AnnotationNode> all = new ArrayList<>();
+        if (m.visibleAnnotations != null) all.addAll(m.visibleAnnotations);
+        if (m.invisibleAnnotations != null) all.addAll(m.invisibleAnnotations);
+        for (var a : all) {
+            if (!a.desc.equals("Lorg/spongepowered/asm/mixin/injection/Inject;") || a.values == null) continue;
+            for (int i = 0; i < a.values.size(); i += 2) {
+                if (!"method".equals(a.values.get(i)) || !(a.values.get(i + 1) instanceof List<?> names)) continue;
+                for (Object n : names) if (n instanceof String s && (s.equals("<init>") || s.startsWith("<init>("))) return true;
+            }
+        }
+        return false;
+    }
+
+    /** Mixin renames handlers to {@code handler$<id>$<mod>$<name>}; match by suffix and the original arguments. */
+    private static java.lang.reflect.Method mergedHandler(Class<?> target, MethodNode m) {
+        Type[] wanted = Type.getArgumentTypes(m.desc);
+        java.lang.reflect.Method found = null;
+        for (java.lang.reflect.Method candidate : target.getDeclaredMethods()) {
+            String n = candidate.getName();
+            if (!(n.equals(m.name) || n.endsWith("$" + m.name)) || !n.contains("$")) continue;
+            if (!Type.getMethodDescriptor(candidate).equals(Type.getMethodDescriptor(Type.VOID_TYPE, wanted))) continue;
+            if (found != null) return null; // ambiguous
+            found = candidate;
+        }
+        return found;
+    }
+
+    private static boolean anyDefault(Object object, List<Field> fields) throws IllegalAccessException {
+        for (Field f : fields) {
+            f.setAccessible(true);
+            if (isDefault(f.get(object))) return true;
+        }
+        return false;
     }
 
     private static boolean isDefault(Object value) {

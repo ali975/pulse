@@ -220,6 +220,16 @@ final class JoinFlow {
             finish(false, "Loading crashed: " + t);
             return;
         }
+        // Test only: stretch the blocking part of the load to check that the connection survives very long loads.
+        long extra = Long.getLong("pulse.test.extraLoadMs", 0L);
+        if (extra > 0) {
+            PulseLog.LOG.info("[test] holding the render thread for {} ms more", extra);
+            long until = System.currentTimeMillis() + extra;
+            while (System.currentTimeMillis() < until) {
+                try { Thread.sleep(20); } catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
+                dev.pulse.live.LivePump.tick();
+            }
+        }
         if (!report.ok()) {
             // The mods' code is in the game even though something failed; client state must still be finished
             // (engine-part replacements such as Sodium's renderer), or the next rendered frame can crash.

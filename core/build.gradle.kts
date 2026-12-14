@@ -41,6 +41,12 @@ loom {
             runDir("run-server-b")
             vmArgs("-XX:+AllowEnhancedClassRedefinition")
         }
+        // Compatibility scan server: tools/compat-scan.ps1 fills run-server-scan/mods with one mod at a time.
+        register("serverScan") {
+            server()
+            runDir("run-server-scan")
+            vmArgs("-XX:+AllowEnhancedClassRedefinition")
+        }
     }
 }
 
