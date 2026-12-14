@@ -108,7 +108,7 @@ final class JoinFlow {
             return new ServerIdentity(key, display, connection);
         }
 
-        private static String normalizeAddress(String ip) {
+        static String normalizeAddress(String ip) {
             try {
                 ServerAddress address = ServerAddress.parseString(ip);
                 String host = address.getHost().toLowerCase(Locale.ROOT);

@@ -101,11 +101,26 @@ Birleşik rapor çalışma kopyasında: `build/overnight/merged_findings.md` (gi
 
 ## Doğrulama
 
-- `./gradlew build --warning-mode all`: BUILD SUCCESSFUL, 0 uyarı (bkz. aşağıdaki güncel koşu).
-- Birim testleri: 22/22 geçti.
-- Oyun içi hop testi (A: 8 mod → B: 3 sentetik → A): sonuçlar `aşağıda güncellenecek`.
-- Consent testi: `aşağıda güncellenecek`.
-- Installer izole kurulum testi: `aşağıda güncellenecek`.
+- `./gradlew build --warning-mode all`: BUILD SUCCESSFUL, 0 uyarı.
+- Birim testleri: 23/23 geçti (installer 9, core 14).
+- Oyun içi hop testi (A: 8 mod → A → B: 3 sentetik → A), boş önbellekle,
+  `-Dpulse.autoTrust=true`: ilk join 390 mixin / 9 config, 196 sınıf, 5 kayıt, 40 tuş ataması,
+  0 hata, canlı yükleme 4419 ms (toplam 6360 ms). B'de AppleSkin kapatıldı (1 listener, 8 sınıf,
+  0 hata); A'ya dönüşte AppleSkin yeniden açıldı (1 listener, 8 sınıf, 0 hata, 1489 ms / 3323 ms).
+  JEI, MezzConfig, Lithium, Sodium beklendiği gibi açık kaldı. Loglar: `core/run/overnight-hop/`,
+  `core/run/logs/latest.log` (çalışma kopyasında `build/overnight/hop-run5-reports/`).
+- Consent testi (autoTrust olmadan): ekran görüntüsü `/core/run/overnight-consent/screenshots/shot-consent.png`,
+  `pulsetest.consent.shown/accepted=true`, 3 sentetik mod 949/1172 ms'de yüklendi, 0 hata.
+  `trust.json` anahtarı `server:localhost:25566` (MOTD değil), yalnızca başarılı yüklemeden sonra yazıldı.
+  İlk ekran görüntüsünde alt satır kırpılmıştı; düzeltildi ve tekrar görsel kontrol edildi.
+- Nested jar localLoad testi (`balm` + içindeki `kuma_api`): 55 mixin / 5 config, 35 sınıf,
+  0 hata, 1548 ms; iki mod da ayrı LiveMod olarak yüklendi
+  (`core/run/overnight-local/report-local.txt`).
+- Installer izole kurulum testi (`build/overnight/inst-e2e`, yerel JBR arşivi, `--platform windows-x64`):
+  ilk kurulum başarılı, `keep` profili + `settings` korundu, `.pulse-backup` orijinal dosyayı içeriyor;
+  ikinci çalıştırma runtime ve Fabric profilini yeniden kullandı, backup'a dokunmadı; mevcut runtime
+  varken bozuk `--runtime-archive` SHA-512 hatasıyla dönüp değişiklik yapmadan çıktı (exit 1);
+  headless argümansız çalıştırma kurulum yapmadan yardım yazdı.
 
 ## Bilinen kalan sınırlar / yapılacaklar
 - `LateMixinCompat` hâlâ `@Inject(target=@Desc(...))`, `locals=CAPTURE_*` ve `<clinit>` inject

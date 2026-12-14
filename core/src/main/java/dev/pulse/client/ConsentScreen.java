@@ -43,7 +43,7 @@ public final class ConsentScreen extends Screen {
     }
 
     private int rowsVisible() {
-        int listBottom = height - 76;
+        int listBottom = height - 90;
         return Math.max(1, (listBottom - LIST_TOP) / ROW_HEIGHT);
     }
 
@@ -121,12 +121,13 @@ public final class ConsentScreen extends Screen {
             y += ROW_HEIGHT;
         }
         if (mods.size() > rows) {
-            g.centeredText(font, "Showing " + (scroll + 1) + "-" + end + " of " + mods.size()
-                    + " - scroll with the mouse wheel or Page Up/Down", cx, height - 68, 0xFF7F8C97);
+            g.centeredText(font, fit("Showing " + (scroll + 1) + "-" + end + " of " + mods.size()
+                    + " - scroll with the mouse wheel or Page Up/Down"), cx, height - 80, 0xFF7F8C97);
         }
         long total = mods.stream().mapToLong(ModEntry::size).sum();
-        g.centeredText(font, "Total " + (total / 1024) + " KB across " + mods.size() + " mod"
-                + (mods.size() == 1 ? "" : "s") + " (full hashes are saved in .pulse/trust.json after you accept)",
+        g.centeredText(font, fit("Total " + (total / 1024) + " KB across " + mods.size() + " mod"
+                + (mods.size() == 1 ? "" : "s")), cx, height - 67, 0xFF7F8C97);
+        g.centeredText(font, fit("Full hashes are saved to .pulse/trust.json after you accept."),
                 cx, height - 56, 0xFF7F8C97);
         super.extractRenderState(g, mouseX, mouseY, a);
     }

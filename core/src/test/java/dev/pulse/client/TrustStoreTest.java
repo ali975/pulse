@@ -1,5 +1,6 @@
 package dev.pulse.client;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -31,6 +32,13 @@ class TrustStoreTest {
         TrustStore reloaded = new TrustStore(file);
         assertTrue(reloaded.isTrusted("server:example.com:25565", List.of(HASH_A)));
         assertFalse(reloaded.isTrusted("server:example.com:25565", List.of(HASH_B)));
+    }
+
+    @Test
+    void serverAddressNormalization() {
+        assertEquals("localhost:25565", JoinFlow.ServerIdentity.normalizeAddress("localhost"));
+        assertEquals("localhost:25565", JoinFlow.ServerIdentity.normalizeAddress("LOCALHOST:25565"));
+        assertEquals("play.example.com:25570", JoinFlow.ServerIdentity.normalizeAddress("play.example.com:25570"));
     }
 
     @Test

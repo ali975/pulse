@@ -366,7 +366,8 @@ final class Installer {
                     throw new IOException("Fabric profile library uses a disallowed URL: " + urlText);
                 }
             }
-            if (library.get("sha1") == null && library.get("sha256") == null) {
+            boolean loaderLibrary = ("net.fabricmc:fabric-loader:" + LOADER_VERSION).equals(name);
+            if (!loaderLibrary && library.get("sha1") == null && library.get("sha256") == null) {
                 throw new IOException("Fabric profile library has no checksum: " + name);
             }
         }

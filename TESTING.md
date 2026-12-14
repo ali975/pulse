@@ -1,6 +1,6 @@
 # Verification record
 
-Date: 2026-12-09. All game tests used Minecraft 26.3, Fabric Loader 0.20.1, Fabric API 0.169.0+26.3 and JetBrains Runtime 25.0.4 with `-XX:+AllowEnhancedClassRedefinition` and the Pulse agent.
+Date: 2026-12-09; 0.2.0 verification added 2026-12-15. All game tests used Minecraft 26.3, Fabric Loader 0.20.1, Fabric API 0.169.0+26.3 and JetBrains Runtime 25.0.4 with `-XX:+AllowEnhancedClassRedefinition` and the Pulse agent (Pulse 0.1.0 for the 2026-12-09/11 records, 0.2.0 for the 2026-12-15 records).
 
 ## Build
 
@@ -9,7 +9,7 @@ $env:JAVA_HOME='C:\Program Files\Java\jdk-25.0.4'
 .\gradlew.bat build --warning-mode all
 ```
 
-Result: **BUILD SUCCESSFUL**, 20 tasks, no compiler or Gradle deprecation warnings.
+Result: **BUILD SUCCESSFUL**, no compiler or Gradle deprecation warnings. `./gradlew test` runs 23 JUnit 5 unit tests (9 installer, 14 core), all passing; `build` includes them.
 
 ## Installer
 
@@ -46,13 +46,19 @@ Not verified: running the game on Linux or macOS. Those runtimes were only extra
 
 The test ran without `pulse.autoTrust`. It captured the actual consent screen, pressed **Load and join**, saved the accepted SHA-256 hashes in `trust.json`, loaded all three mods and entered the world. The UI was visually inspected: no clipped warning text or startup-overlay artifacts remain.
 
+### 2026-12-15: consent screen and trust keying (0.2.0)
+
+- `core/run/overnight-consent/report-join.txt`, `core/run/overnight-consent/screenshots/shot-consent.png`, `core/run/logs/latest.log`.
+- Ran without `pulse.autoTrust`; the harness accepted via the **Load and join** button (`pulsetest.consent.shown=true`, `pulsetest.consent.accepted=true`), the three synthetic mods loaded with 949 ms live load (5276 ms total, 1 class rebuilt, 0 errors; a second run after the footer layout fix loaded in 1172 ms / 5267 ms and produced the final screenshot).
+- `core/run/.pulse/trust.json` was written with the key `server:localhost:25566` — the normalized server address, not the MOTD (`Pulse Test Server B`) — and only after the load succeeded. The consent screenshot now shows the server address, per-mod id/name/version/size/hash prefix in a scrollable list; a clipped footer found in the first screenshot was fixed and re-checked.
+
 ### Lithium 0.26.6+mc26.3
 
 - `core/run/lithium-run-4.log`
 - `core/run/pulse-test-lithium/report-join.txt`
 - `core/run/pulse-test-lithium/screenshots/shot-join.png`
 
-Result: 287 mixins in three configs, 109 loaded classes rebuilt, 26 late static fields initialized, two existing-object guards, **0 load errors**. Live load: 15.209 s; total join content time: 16.478 s. The game remained running and the block/entity/HUD checks passed.
+Result: 287 mixins in three configs, 109 loaded classes rebuilt, 25 late static fields initialized (16 passes; the run included Lithium plus the three synthetic mods, whose config is the third), two existing-object guards, **0 load errors**. Live load: 15.209 s; total join content time: 16.478 s. The game remained running and the block/entity/HUD checks passed.
 
 The test exposed and fixed two genuine late-load issues: static field initializers do not run during JVM redefinition, and constructor-injected fields are absent in objects created before the mixin arrived.
 
@@ -62,7 +68,7 @@ The test exposed and fixed two genuine late-load issues: static field initialize
 - `core/run/pulse-test-sodium/report-join.txt`
 - `core/run/pulse-test-sodium/screenshots/shot-join.png`
 
-Result: 371 mixins in six configs, 174 loaded classes rebuilt, **0 load errors**. Live load: 25.400 s; total: 27.051 s. Sodium's world renderer, block colors, projection/fog state and sprite animation state were verified in the running world.
+Result: 371 mixins in six configs, 174 loaded classes rebuilt, **0 load errors**. (This run loaded Sodium on top of Lithium and the three synthetic mods; the totals are for all five mods, not Sodium alone.) Live load: 25.400 s; total: 27.051 s. Sodium's world renderer, block colors, projection/fog state and sprite animation state were verified in the running world.
 
 Compatibility work verified by this test includes nested-jar selection, Indigo-to-Sodium renderer handoff and late initialization of existing `LevelRenderer`, `GameRenderer`, `BlockColors` and sprite animation objects.
 
@@ -102,6 +108,59 @@ Problems found and fixed on the way:
 - Removing some of a mod's mixins while keeping others broke Sodium's chunk meshing; switch-off is now all-or-nothing per mod.
 - Rebuilding a class dropped the access an access widener had given it (JEI's `HolderSet$Named` constructor). Rebuilds now never narrow the running class's member access, and every class an access widener names is rebuilt.
 - Redefining `net.minecraft.core.Direction` with mixins that add fields changed `Direction.NORTH.name()` to `"north"`, so every `switch` over `Direction` threw `MatchException`. Such enums are now left alone (see README limits).
+
+## 2026-12-15: Pulse 0.2.0 verification
+
+### Unit tests
+
+`./gradlew test` → 23 tests, 0 failures: payload count/size/format bounds and the file-transfer guard
+(`PulsePayloadsTest`), trust store persistence and address normalization (`TrustStoreTest`), abstract
+`$self()` mixin aliasing and reactivation catch-up (`LateMixinCompatTest`), class-tweaker target parsing
+and enum-constant heuristics (`LiveHelpersTest`), and installer JSON, Fabric profile validation/reuse,
+TAR/ZIP traversal and symlink-chain safety, download limits/timeout, launcher profile backup and
+re-install behaviour (`InstallerTest`).
+
+### In-game hop test (eight mods → three synthetic mods → eight mods)
+
+Client: `core/run/overnight-hop` reports/screenshots, `core/run/logs/latest.log`; server A on 25565
+(AppleSkin 3.0.10, JEI 31.25.0.136, MezzConfig 0.7.3, Lithium 0.26.6, Sodium 0.9.4, three synthetic
+mods), server B on 25566 (three synthetic mods). Cache was emptied first, so the first join downloaded
+all eight jars through the new bounded file-transfer path. `pulse.autoTrust=true`.
+
+- First join to A: 390 mixins in 9 configs, 196 loaded classes rebuilt, 5 registry entries, 40 late key
+  mappings, **0 load errors**, live load **4419 ms**, total **6360 ms** (object pool: 176 763 objects in
+  422 ms). JEI's inventory overlay and Sodium's renderer initialised as before; `CLIENT_STARTED` replayed.
+- Hop 1, A again: "all content already present", nothing loaded or switched.
+- Hop 2, B: AppleSkin deactivated — 1 listener parked, 8 classes rebuilt without its mixins, 0 errors.
+  JEI, MezzConfig, Lithium and Sodium stayed on (structural fields / dependency / renderer).
+- Hop 3, A: AppleSkin reactivated — 1 listener restored, 8 classes rebuilt, 0 errors, live load
+  **1489 ms**, total **3323 ms** (including a 175 938-object pool walk of 597 ms for objects created
+  while the mod was off). The final join reported `1 mods, 0 registry entries, 8 classes rebuilt`.
+- Final build: `BUILD SUCCESSFUL in 1m 19s`.
+
+### Installer end-to-end (0.2.0)
+
+In `build/overnight/inst-e2e` with a pre-existing `launcher_profiles.json` (a `keep` profile and
+`settings.lang=tr_TR`), using the pinned local JBR archive:
+
+- fresh install succeeded; `keep` profile and settings were preserved; `.pulse-backup` contains the
+  original file (no `pulse-26.3`); profile points at `fabric-loader-0.20.1-26.3`, the installed Java
+  executable and `-javaagent:".../pulse-agent.jar"`;
+- a second run logged "JetBrains Runtime zaten kurulu" and "Fabric profili zaten kurulu" (runtime and
+  validated Fabric profile reused; no network needed) and left the original `.pulse-backup` untouched;
+- a 4-byte wrong `--runtime-archive` with the runtime already installed exited 1 with a SHA-512 mismatch
+  before changing anything;
+- headless no-argument invocation printed help and exited instead of install.
+
+### Remaining limits for this record
+
+- All 2026-12-15 game tests ran on Windows x64.
+- `keepShape` (`-Dpulse.keepStructuralMixins=false`) was not run in-game; default behaviour keeps
+  structurally changing mods on until restart, as before.
+- Nested jar-in-jar lifecycle was verified by unit-level reasoning/bytecode inspection, not by an
+  in-game server with a nested library.
+- `StartupOnly` class-tweaker rejection and the compat-scan script changes were syntax/logic checked,
+  not re-run across the 15 remaining mods.
 
 ## Download verification
 

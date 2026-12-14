@@ -14,14 +14,17 @@ All game tests used Minecraft 26.3, Fabric Loader 0.20.1, Fabric API 0.169.0+26.
 | 2026-12-09 | Sodium | Sodium 0.9.4+mc26.3 | 371 in 6 configs | 174 | 0 | 25.400 s | 27.051 s |
 | 2026-12-09 | Eight-mod join | AppleSkin 3.0.10, JEI 31.25.0.136, MezzConfig 0.7.3, Lithium 0.26.6, Sodium 0.9.4 and three synthetic mods | 390 in 9 configs | 191 | 0 | 26.535 s | 27.826 s |
 | 2026-12-11 | Eight-mod join, batch redefinition | AppleSkin 3.0.10, JEI 31.25.0.136, MezzConfig 0.7.3, Lithium 0.26.6, Sodium 0.9.4 and three synthetic mods | not recorded | 196 | 0 | 2.965 s | 4.236 s |
+| 2026-12-15 | Pulse 0.2.0 eight-mod join (empty cache) | same eight mods | 390 in 9 configs | 196 | 0 | 4.419 s | 6.360 s |
+| 2026-12-15 | Hop B (three synthetic mods) | AppleSkin switched off; JEI/MezzConfig/Lithium/Sodium stay on | — | 8 rebuilt | 0 | — | — |
+| 2026-12-15 | Hop back to A (reactivation) | AppleSkin switched back on | — | 8 rebuilt | 0 | 1.489 s | 3.323 s |
 
 The 2026-12-09 eight-mod join also recorded five registry entries and 40 late key mappings. JEI's inventory overlay was visible in the running game; the screenshot was inspected, not just the mod list.
 
-On 2026-12-11 all rebuilt classes were redefined in one batch. The eight-mod first join rebuilt 196 classes with a live load of 2.965 s (4.236 s total), and 49 existing `BlockEntityType` objects received Sodium's render-predicate array. The 2026-12-09 rows are the earlier record from that date; the 2026-12-11 row is the current result.
+On 2026-12-11 all rebuilt classes were redefined in one batch. The eight-mod first join rebuilt 196 classes with a live load of 2.965 s (4.236 s total), and 49 existing `BlockEntityType` objects received Sodium's render-predicate array. The 2026-12-09 and 2026-12-11 rows are earlier records (the Lithium and Sodium totals include the synthetic test mods loaded alongside them). The 2026-12-15 rows are the 0.2.0 result: a fresh-cache join downloaded all jars through the bounded transfer path, then hopped A → A → B → A in one client process with 0 load errors and no more mods staying on than in the 2026-12-11 run.
 
 ## Consent test
 
-The consent test used the three synthetic mods and ran without `pulse.autoTrust`. It captured the real consent screen, pressed **Load and join**, saved the accepted SHA-256 hashes in `trust.json`, loaded all three mods and entered the world.
+The consent test used the three synthetic mods and ran without `pulse.autoTrust`. It captured the real consent screen, pressed **Load and join**, saved the accepted SHA-256 hashes in `trust.json`, loaded all three mods and entered the world. In the 2026-12-15 0.2.0 run the trust entry was keyed by the normalized server address (`server:localhost:25566`), not the MOTD, and was written only after a successful load; the screen showed id, version, size and hash prefix for each mod.
 
 ## Known limits
 
@@ -51,7 +54,7 @@ Switch-off is all-or-nothing per mod. A mod stays on until restart when:
 
 Block, item and entity registry entries stay registered (unused) until restart. Two different versions of the same mod cannot be loaded in one session; switching versions needs a restart.
 
-`-Dpulse.switchOffOnLeave=true` switches mods off as soon as you leave; `-Dpulse.neverSwitchOff=true` keeps everything loaded.
+`-Dpulse.switchOffOnLeave=true` switches mods off as soon as you leave; `-Dpulse.neverSwitchOff=true` keeps everything loaded. `-Dpulse.keepStructuralMixins=false` opts into the experimental member-preserving switch-off for classes Pulse itself rebuilt; a target class loaded later still keeps its mod on until restart. Switch-off and switch-on are transactional: an error leaves the mod in its previous state and fails the join cleanly.
 
 TESTING.md records the flow on 2026-12-11: server A (eight mods) → A again (nothing to do) → server B (three synthetic mods) → A again. AppleSkin switched off at B; at A it was switched back on in 316 ms. JEI, Lithium, MezzConfig and Sodium stayed on for the reasons above.
 

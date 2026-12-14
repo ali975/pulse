@@ -322,7 +322,7 @@ public final class LiveMixins {
                 byte[] rebuilt = transformer.transformClassBytes(name, name, original);
                 rebuilt = LateMixinCompat.addInstanceGuards(name, original, rebuilt, sources.getOrDefault(name, List.of()));
                 rebuilt = keepAccess(e.getValue(), rebuilt);
-                rebuilt = keepShape(name, rebuilt, e.getValue(), !catchUp);
+                rebuilt = keepShape(name, rebuilt, e.getValue());
                 if (e.getValue().isEnum() && changesFields(e.getValue(), rebuilt)) {
                     // Redefining an enum with a new field layout corrupts its constants (seen: Direction.NORTH.name()
                     // became "north", which broke every switch over Direction). Leave such enums as they are; the
@@ -463,17 +463,12 @@ public final class LiveMixins {
      * injected into existing methods goes away. Removing members from a class with live objects and compiled code
      * crashed the VM in testing; keeping the shape makes the change an ordinary method-body redefinition.
      */
-    static byte[] keepShape(String name, byte[] rebuilt, Class<?> loaded, boolean guardRemoval) {
+    static byte[] keepShape(String name, byte[] rebuilt, Class<?> loaded) {
         byte[] previous = CURRENT.get(name);
         if (previous == null) {
-            // Adding mixins (first load) may rebuild classes that Pulse never tracked before; member removal is
-            // only possible when a config is being switched off for a class Mixin transformed lazily on load.
-            if (guardRemoval && loaded != null) {
-                String missing = missingMembers(loaded, rebuilt);
-                if (missing != null) {
-                    throw new IllegalStateException("class was transformed while loaded and would lose " + missing + " on redefinition");
-                }
-            }
+            // First time this class is rebuilt: there is no earlier Pulse shape to carry over. A class that
+            // Mixin transformed lazily on load has no snapshot either; field-adding mods are kept on by
+            // structural()/keptReason() before switch-off instead of relying on redefinition to shrink them.
             return rebuilt;
         }
         ClassNode before = new ClassNode();
@@ -510,29 +505,6 @@ public final class LiveMixins {
         after.accept(writer);
         PulseLog.LOG.debug("Kept {} member(s) of {} that its switched-off mixins had added", kept, name);
         return writer.toByteArray();
-    }
-
-    private static String missingMembers(Class<?> live, byte[] rebuilt) {
-        ClassNode node = new ClassNode();
-        new ClassReader(rebuilt).accept(node, ClassReader.SKIP_CODE);
-        Set<String> nextFields = new HashSet<>();
-        for (FieldNode f : node.fields) nextFields.add(f.name + ":" + f.desc);
-        for (Field f : live.getDeclaredFields()) {
-            if (!nextFields.contains(f.getName() + ":" + Type.getDescriptor(f.getType()))) return "field " + f.getName();
-        }
-        Set<String> nextMethods = new HashSet<>();
-        for (MethodNode m : node.methods) nextMethods.add(m.name + m.desc);
-        for (Method m : live.getDeclaredMethods()) {
-            if (!nextMethods.contains(m.getName() + Type.getMethodDescriptor(m))) return "method " + m.getName();
-        }
-        for (Constructor<?> c : live.getDeclaredConstructors()) {
-            if (!nextMethods.contains("<init>" + Type.getConstructorDescriptor(c))) return "constructor";
-        }
-        Set<String> nextInterfaces = new HashSet<>(node.interfaces);
-        for (Class<?> iface : live.getInterfaces()) {
-            if (!nextInterfaces.contains(Type.getInternalName(iface))) return "interface " + iface.getName();
-        }
-        return null;
     }
 
     private static boolean changesFields(Class<?> loaded, byte[] rebuilt) {
