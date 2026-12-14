@@ -5,7 +5,10 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.lang.reflect.Field;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 import org.junit.jupiter.api.Test;
 import org.objectweb.asm.ClassReader;
@@ -27,6 +30,11 @@ class LateMixinCompatTest {
 
     public static class Target {
         public Object value;
+    }
+
+    public static class StaticTarget {
+        public static String shadowIn = "hello";
+        public static String derived;
     }
 
     private static byte[] mixinBytes() {
@@ -123,6 +131,47 @@ class LateMixinCompatTest {
         LateMixinCompat.initializeInstanceFields(Target.class, List.of(field), List.of(info), LivePool.containing(target), true);
 
         assertSame(target, target.value, "the mixin constructor's $self() must return the existing target object");
+    }
+
+    @Test
+    void staticInitializerCanReadTargetShadowStaticField() throws Exception {
+        String name = "dev.pulse.live.TestStaticAlias";
+        String internal = "dev/pulse/live/TestStaticAlias";
+        ClassWriter cw = new ClassWriter(0);
+        cw.visit(Opcodes.V21, Opcodes.ACC_PUBLIC | Opcodes.ACC_SUPER, internal, null, "java/lang/Object", null);
+        var shadowIn = cw.visitField(Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC, "shadowIn", "Ljava/lang/String;", null, null);
+        shadowIn.visitAnnotation("Lorg/spongepowered/asm/mixin/Shadow;", false).visitEnd();
+        shadowIn.visitEnd();
+        cw.visitField(Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC, "derived", "Ljava/lang/String;", null, null).visitEnd();
+        var clinit = cw.visitMethod(Opcodes.ACC_STATIC, "<clinit>", "()V", null, null);
+        clinit.visitCode();
+        clinit.visitFieldInsn(Opcodes.GETSTATIC, internal, "shadowIn", "Ljava/lang/String;");
+        clinit.visitFieldInsn(Opcodes.PUTSTATIC, internal, "derived", "Ljava/lang/String;");
+        clinit.visitInsn(Opcodes.RETURN);
+        clinit.visitMaxs(1, 0);
+        clinit.visitEnd();
+        cw.visitEnd();
+        byte[] bytes = cw.toByteArray();
+        ClassNode node = new ClassNode();
+        new ClassReader(bytes).accept(node, 0);
+        IMixinInfo info = new IMixinInfo() {
+            @Override public IMixinConfig getConfig() { return null; }
+            @Override public String getName() { return name; }
+            @Override public String getClassName() { return name; }
+            @Override public String getClassRef() { return internal; }
+            @Override public byte[] getClassBytes() { return bytes; }
+            @Override public boolean isDetachedSuper() { return false; }
+            @Override public ClassNode getClassNode(int pass) { return node; }
+            @Override public List<String> getTargetClasses() { return List.of(StaticTarget.class.getName()); }
+            @Override public int getPriority() { return 0; }
+            @Override public MixinEnvironment.Phase getPhase() { return MixinEnvironment.Phase.DEFAULT; }
+        };
+        StaticTarget.derived = null;
+        Set<String> before = new HashSet<>(List.of("shadowInLjava/lang/String;"));
+        List<String> errors = new ArrayList<>();
+        LateMixinCompat.initializeStaticFields(StaticTarget.class, before, List.of(info), errors);
+        assertEquals(List.of(), errors);
+        assertEquals("hello", StaticTarget.derived, "the alias <clinit> must see the target's @Shadow static value");
     }
 
     @Test

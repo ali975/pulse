@@ -102,7 +102,7 @@ Birleşik rapor çalışma kopyasında: `build/overnight/merged_findings.md` (gi
 ## Doğrulama
 
 - `./gradlew build --warning-mode all`: BUILD SUCCESSFUL, 0 uyarı.
-- Birim testleri: 23/23 geçti (installer 9, core 14).
+- Birim testleri: 24/24 geçti (installer 9, core 15).
 - Oyun içi hop testi (A: 8 mod → A → B: 3 sentetik → A), boş önbellekle,
   `-Dpulse.autoTrust=true`: ilk join 390 mixin / 9 config, 196 sınıf, 5 kayıt, 40 tuş ataması,
   0 hata, canlı yükleme 4419 ms (toplam 6360 ms). B'de AppleSkin kapatıldı (1 listener, 8 sınıf,
@@ -137,8 +137,10 @@ Birleşik rapor çalışma kopyasında: `build/overnight/merged_findings.md` (gi
   headless argümansız çalıştırma kurulum yapmadan yardım yazdı.
 
 ## Bilinen kalan sınırlar / yapılacaklar
-- `LateMixinCompat` hâlâ `@Inject(target=@Desc(...))`, `locals=CAPTURE_*` ve `<clinit>` inject
-  işleyicilerini replay etmiyor; `@Shadow` alanlarını okuyan mixin kurucuları sınırlı.
+- `LateMixinCompat` artık `@Inject(target=@Desc(...))` seçicilerini tanıyor ve alias `<clinit>`'i
+  çalışmadan önce `@Shadow` statik alan değerlerini hedeften kopyalıyor (birim testi var); `@Shadow`
+  örnek alanlarını okuyan mixin kurucuları, ilkel argümanlı constructor hook'ları, `locals=CAPTURE_*`
+  ve hedefe enjekte edilmiş `<clinit>` işleyici kodu hâlâ replay edilmiyor.
 - `keepShape` (opt-in) davranışı oyun içinde ayrıca doğrulanmadı; varsayılan eski güvenli davranış.
 - `EventReplay` CLIENT_STARTED'ı kaynak yeniden yüklemesi tamamlanmadan önce çağırıyor (plausible).
 - Installer'ın `javaArgs` içindeki tırnaklı `-javaagent` yolu resmî launcher'ın ayrıştırmasıyla

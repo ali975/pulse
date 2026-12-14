@@ -162,6 +162,7 @@ final class LateMixinCompat {
                     FieldNode matched = matchingField(source, destination, true);
                     if (matched == null) continue;
                     Class<?> mixin = aliasFor(source);
+                    copyShadowStatics(source, target, mixin);
                     Field sourceField = findField(mixin, matched.name, destination.getType());
                     if (sourceField == null) continue;
                     sourceField.setAccessible(true);
@@ -350,8 +351,19 @@ final class LateMixinCompat {
             if (!a.desc.equals("Lorg/spongepowered/asm/mixin/injection/Inject;") || a.values == null) continue;
             if (capturesLocals(a)) continue;
             for (int i = 0; i < a.values.size(); i += 2) {
-                if (!"method".equals(a.values.get(i)) || !(a.values.get(i + 1) instanceof List<?> names)) continue;
-                for (Object n : names) if (n instanceof String s && (s.equals("<init>") || s.startsWith("<init>("))) return true;
+                String key = String.valueOf(a.values.get(i));
+                Object value = a.values.get(i + 1);
+                if ("method".equals(key) && value instanceof List<?> names) {
+                    for (Object n : names) if (n instanceof String s && (s.equals("<init>") || s.startsWith("<init>("))) return true;
+                } else if ("target".equals(key) && value instanceof List<?> descs) {
+                    for (Object d : descs) {
+                        if (!(d instanceof AnnotationNode desc) || desc.values == null) continue;
+                        for (int j = 0; j < desc.values.size(); j += 2) {
+                            if ("value".equals(desc.values.get(j)) && desc.values.get(j + 1) instanceof String s
+                                    && (s.equals("<init>") || s.startsWith("<init>("))) return true;
+                        }
+                    }
+                }
             }
         }
         return false;
@@ -394,6 +406,30 @@ final class LateMixinCompat {
     private static boolean isDefault(Object value) {
         return value == null || value instanceof Boolean b && !b || value instanceof Number n && n.doubleValue() == 0
                 || value instanceof Character c && c == 0;
+    }
+
+    /**
+     * Raw mixin classes keep {@code @Shadow static} fields as their own default-valued fields. If a mixin's
+     * static initializer reads one, copy the real target value into the alias before that initializer runs
+     * (the alias class is defined but not initialized yet).
+     */
+    private static void copyShadowStatics(IMixinInfo source, Class<?> targetClass, Class<?> alias) {
+        for (FieldNode field : source.getClassNode(0).fields) {
+            if ((field.access & Opcodes.ACC_STATIC) == 0 || !shadow(field)) continue;
+            try {
+                Field targetField = targetClass.getDeclaredField(field.name);
+                if (!Modifier.isStatic(targetField.getModifiers())
+                        || !Type.getDescriptor(targetField.getType()).equals(field.desc)) continue;
+                Field aliasField = findField(alias, field.name, targetField.getType());
+                if (aliasField == null) continue;
+                targetField.setAccessible(true);
+                aliasField.setAccessible(true);
+                writeStatic(aliasField, targetField.get(null));
+            } catch (Throwable t) {
+                PulseLog.LOG.debug("Cannot copy shadow static {}#{} into its alias: {}", targetClass.getName(), field.name,
+                        LiveMixins.describe(t));
+            }
+        }
     }
 
     private static FieldNode matchingField(IMixinInfo source, Field destination, boolean wantStatic) {
