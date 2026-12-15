@@ -4,7 +4,7 @@ Bu dosya gece boyunca yapılan işin özeti ve kalan işlerin listesidir.
 Çalışma dalı: `overnight/pulse-0.2.0` (öntanımlı `main` değil). Herkese açık `origin` deposuna
 dokunulmadı. Özel yedek: `https://github.com/ali975/pulse-backup` (`backup` remote'u, özel repo);
 Yedekleme döngüsü düşük bellek nedeniyle sistem tarafından durduruldu; değişiklikler elle commit + push
-ediliyor (son yedek: `34b0be5`).
+ediliyor (her doğrulama turundan sonra `backup` remote'una push).
 
 ## Analiz
 
