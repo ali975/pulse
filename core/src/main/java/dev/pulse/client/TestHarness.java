@@ -55,6 +55,8 @@ final class TestHarness {
     private static boolean initialized;
     private static boolean joinFailed;
     private static int failedTicks;
+    private static int retriesLeft;
+    private static String retryAddress;
 
     private TestHarness() {
     }
@@ -78,6 +80,8 @@ final class TestHarness {
         String local = System.getProperty("pulse.test.localLoad");
         String hopList = System.getProperty("pulse.test.hops", "");
         if (!hopList.isBlank()) hops = List.of(hopList.split(","));
+        retriesLeft = Integer.getInteger("pulse.test.retries", 0);
+        retryAddress = System.getProperty("pulse.test.retryAddress");
 
         ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> {
             joinedTicks = 0;
@@ -125,9 +129,20 @@ final class TestHarness {
                 }
             }
             if (joinedTicks < 0) {
-                if (joinFailed && Boolean.getBoolean("pulse.test.quit") && ++failedTicks == 60) {
-                    PulseLog.LOG.info("[test] join failed during configuration; quitting for the test harness");
-                    mc.stop();
+                if (joinFailed && ++failedTicks == 60) {
+                    if (retriesLeft > 0 && retryAddress != null && !retryAddress.isBlank()) {
+                        retriesLeft--;
+                        joinFailed = false;
+                        failedTicks = 0;
+                        PulseLog.LOG.info("[test] join failed during configuration; retrying {}", retryAddress);
+                        var data = new net.minecraft.client.multiplayer.ServerData("Pulse retry", retryAddress,
+                                net.minecraft.client.multiplayer.ServerData.Type.OTHER);
+                        net.minecraft.client.gui.screens.ConnectScreen.startConnecting(new TitleScreen(), mc,
+                                net.minecraft.client.multiplayer.resolver.ServerAddress.parseString(retryAddress), data, false, null);
+                    } else if (Boolean.getBoolean("pulse.test.quit")) {
+                        PulseLog.LOG.info("[test] join failed during configuration; quitting for the test harness");
+                        mc.stop();
+                    }
                 }
                 return;
             }

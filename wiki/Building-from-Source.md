@@ -42,7 +42,7 @@ org.gradle.java.installations.paths=/path/to/jbr-25.0.4
 
 `.\gradlew.bat :core:javaToolchains` should then list a "JetBrains JRE 25". Run directories (`core/run`, `core/run-server*`) are local-only and git-ignored; the dedicated servers need you to accept the Minecraft EULA in their `eula.txt` yourself.
 
-Useful harness switches for `runClient` (pass with `-PpulseArgs="..."`): `-Dpulse.test.dir=<dir>` (reports and screenshots), `-Dpulse.test.hops=host:port,...` (visit servers one after another in one process), `-Dpulse.test.quit=true`. `-Dpulse.autoTrust=true` skips the consent screen and exists only for automated tests.
+Useful harness switches for `runClient` (pass with `-PpulseArgs="..."`): `-Dpulse.test.dir=<dir>` (reports and screenshots), `-Dpulse.test.hops=host:port,...` (visit servers one after another in one process), `-Dpulse.test.quit=true`. `-Dpulse.test.retries=<n> -Dpulse.test.retryAddress=host:port` reconnects after a configuration-phase failure (used to test rollback and retry). `-Dpulse.autoTrust=true` skips the consent screen and exists only for automated tests.
 
 Game tests used Minecraft 26.3, Fabric Loader 0.20.1, Fabric API 0.169.0+26.3 and JetBrains Runtime 25.0.4 with `-XX:+AllowEnhancedClassRedefinition` and the Pulse agent.
 

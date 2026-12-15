@@ -122,7 +122,7 @@ public final class LiveMixins {
             }
 
             for (Config handle : added) {
-                checkPrepared(handle, errors);
+                checkPrepared(handle);
                 IMixinConfig config = handle.getConfig();
                 Set<String> configTargets = config.getTargets();
                 targets.addAll(configTargets);
@@ -138,11 +138,11 @@ public final class LiveMixins {
     }
 
     /**
-     * Mixin drops invalid mixins silently when a config is not "required" (which is the case while preparing a
-     * late config). Compare the number of declared mixins with the number that survived preparation so a broken
-     * injector is reported instead of pretending the load succeeded.
+     * Mixin drops invalid mixins quietly while a non-required config is being prepared. Compare the declared count
+     * with the number that survived preparation so the drop is visible in the log. This is only a warning: optional
+     * compatibility mixins whose target class is absent (JEI's Amecs hook, for example) are legitimately dropped.
      */
-    private static void checkPrepared(Config handle, List<String> errors) {
+    private static void checkPrepared(Config handle) {
         Object config = handle.getConfig();
         try {
             if (((IMixinConfig) config).getPlugin() != null) return; // plugins can legitimately filter mixins
@@ -152,8 +152,8 @@ public final class LiveMixins {
             else if (side.equals("SERVER")) expected += sizeOf(Reflect.get(config, "mixinClassesServer"));
             int actual = sizeOf(Reflect.get(config, "mixins"));
             if (actual < expected) {
-                errors.add(handle.getName() + ": " + (expected - actual) + " of " + expected
-                        + " mixins were rejected during preparation (see log)");
+                PulseLog.LOG.warn("{}: {} of {} declared mixins were not prepared (optional targets or invalid injectors; see log)",
+                        handle.getName(), expected - actual, expected);
             }
         } catch (Throwable t) {
             PulseLog.LOG.debug("Cannot check prepared mixins of {}: {}", handle.getName(), t.toString());
@@ -565,6 +565,12 @@ public final class LiveMixins {
             } catch (Throwable ignored) {
                 // environment list cleanup is best effort
             }
+            Set<?> globalMixinList = null;
+            try {
+                globalMixinList = Reflect.getStatic(Reflect.type("org.spongepowered.asm.mixin.transformer.MixinConfig"), "globalMixinList");
+            } catch (Throwable ignored) {
+                // best effort
+            }
             Set<Config> pending = Mixins.getConfigs();
             for (Config handle : handles) {
                 if (handle == null) continue;
@@ -573,12 +579,48 @@ public final class LiveMixins {
                 if (registered != null) registered.remove(name);
                 if (allConfigs != null) allConfigs.remove(name);
                 if (envConfigs != null) envConfigs.remove(name);
+                if (globalMixinList != null) globalMixinList.removeAll(mixinClassNames(handle.getConfig()));
                 ACTIVE.remove(handle);
                 REMOVED.remove(handle);
             }
         } catch (Throwable t) {
             PulseLog.LOG.warn("Could not forget rolled-back mixin configs: {}", describe(t));
         }
+    }
+
+    /** Fully-qualified mixin class names a config owns, so Mixin's global duplicate guard can be reset on retry. */
+    private static Set<String> mixinClassNames(Object config) {
+        Set<String> names = new HashSet<>();
+        try {
+            String pkg = "";
+            try {
+                Object packageName = Reflect.get(config, "mixinPackage");
+                if (packageName instanceof String s && !s.isEmpty()) pkg = s + ".";
+            } catch (Throwable ignored) {
+                // package is only a convenience prefix
+            }
+            for (String field : List.of("mixinClasses", "mixinClassesClient", "mixinClassesServer")) {
+                try {
+                    if (Reflect.get(config, field) instanceof Collection<?> list) {
+                        for (Object cls : list) if (cls instanceof String s) names.add(pkg + s);
+                    }
+                } catch (Throwable ignored) {
+                    // field absent in another Mixin version
+                }
+            }
+            try {
+                if (Reflect.get(config, "mixins") instanceof Collection<?> prepared) {
+                    for (Object info : prepared) {
+                        if (info instanceof IMixinInfo mixin) names.add(mixin.getClassName());
+                    }
+                }
+            } catch (Throwable ignored) {
+                // best effort
+            }
+        } catch (Throwable t) {
+            PulseLog.LOG.debug("Cannot list mixin classes for rollback cleanup: {}", t.toString());
+        }
+        return names;
     }
 
     private static void clearErrorState(Object processor, List<String> errors, String where) {

@@ -66,7 +66,7 @@ Pulse was exercised with Minecraft 26.3, JBR 25 and a dedicated server, with no 
 - Lithium 0.26.6 (with the three synthetic mods): 287 mixins and 109 rebuilt loaded classes;
 - Sodium 0.9.4 (on top of Lithium and the three synthetic mods): 371 mixins and 174 rebuilt loaded classes;
 - an eight-mod join with AppleSkin, JEI, MezzConfig, Lithium, Sodium and the three synthetic mods: 390 mixins, 191 rebuilt classes (196 with batch redefinition), 40 late key mappings and JEI's visible inventory overlay.
-- 0.2.0 re-run on 2026-12-15 with an empty cache: the same eight-mod join loaded 390 mixins and rebuilt 196 classes in 4.4 s (6.4 s total) with 0 errors; on hopping to a three-mod server AppleSkin switched off (8 classes) and back on at the first server in 1.5 s, 0 errors.
+- 0.2.0 re-run on 2026-12-15 with an empty cache: the same eight-mod join loaded 390 mixins and rebuilt 196 classes in 3.9 s (5.7 s total) with 0 errors; on hopping to a three-mod server AppleSkin switched off (8 classes) and back on at the first server in 0.6 s, 0 errors.
 
 Since 2026-12-11 all rebuilt classes are redefined in one batch, which brought the eight-mod load from about 27 s down to about **3 s**, and the window keeps processing events during a load so Windows never marks the game as "Not responding".
 

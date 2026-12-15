@@ -183,10 +183,24 @@ class InstallerTest {
                 entry("2", "c", null, "a/..", null),
                 entry("0", "c/escaped.txt", null, null, "pwned".getBytes(StandardCharsets.UTF_8)),
                 entry("1", "stolen.txt", null, "b/../outside.txt", null)));
+        boolean linksSupported;
         try {
-            installer.untarGz(chain, chainRoot);
-        } catch (IOException expected) {
-            // On POSIX the escaping symlink chain is rejected; on Windows symlinks are skipped.
+            Path probe = temp.resolve("probe-link");
+            Files.createSymbolicLink(probe, Path.of("."));
+            linksSupported = true;
+            Files.deleteIfExists(probe);
+        } catch (UnsupportedOperationException | IOException | SecurityException e) {
+            linksSupported = false;
+        }
+        if (linksSupported) {
+            assertThrows(IOException.class, () -> installer.untarGz(chain, chainRoot),
+                    "an escaping symlink chain must be rejected");
+        } else {
+            try {
+                installer.untarGz(chain, chainRoot);
+            } catch (IOException ignored) {
+                // symlinks cannot be created on this host; extraction may still reject the chain
+            }
         }
         assertFalse(Files.exists(sandbox.resolve("escaped.txt")), "a symlink chain must never write outside the root");
         assertFalse(Files.exists(sandbox.resolve("x/escaped.txt")), "a symlink chain must never write outside the root");

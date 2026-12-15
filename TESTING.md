@@ -152,6 +152,21 @@ all eight jars through the new bounded file-transfer path. `pulse.autoTrust=true
 
 - `tools/compat-scan.ps1 -Slugs iris` (2026-12-15): generated `core/run-server-scan/server.properties` with port 25567, `online-mode=false`, flat world; started a fresh world; server log recorded `Pulse manifest: 2 mods for clients [sodium, iris]`; the client exited in 30 s (previously 420 s timeout) with `Join content FAILED: Loading failed: Iris can only be loaded when Minecraft starts: MixinGpuFormat adds the constant IRIS_RGB565_UNORM to com.mojang.renderpearl.api.GpuFormat, an enum the running game already uses`; the row was recorded as `FAIL clean rejection: ...`; the earlier 36 rows in `results.json` were preserved (37 rows total).
 - `tools/compat-scan.ps1 -Slugs jade`: `jade 26.3.5+fabric` live-loaded 1 registry entry, 51 classes, 0 errors, 1902 ms live load (3094 ms total) and was recorded `OK`; the scan server stopped cleanly.
+- `tools/compat-scan.ps1 -Slugs lambdynamiclights` (after the jar-dependency resolution fix): `lambdynamiclights 4.13.1+26.3` was recorded `OK`; the server manifest carried the single top-level mod and the client downloaded and live-loaded 8 mods (lambdynamiclights plus its 7 nested libraries), 37 mixins in 6 configs, 39 classes rebuilt, 7 fields caught up on the existing `Screen`, 0 errors, 2848 ms live load (4203 ms total). Nested/unknown jar dependency ids no longer abort the row.
+
+### Rollback and same-process retry (0.2.0, synthetic mod)
+
+A temporary client-only mod (`pulse_retrytest`) declared one Hud mixin and a client entrypoint that
+throws on its first invocation and succeeds on its second. With `-Dpulse.test.retries=1
+-Dpulse.test.retryAddress=localhost:25567`, the first join applied 1 mixin / rebuilt Hud, then the
+entrypoint failed and the batch was rolled back (container, mixin and Mixin's config caches). The
+client reconnected in the same process: the same mixin config was registered and prepared again
+(this also required clearing Mixin's static `MixinConfig.globalMixinList`), 1 mixin / 1 class was
+rebuilt, the second entrypoint call printed `second attempt succeeded`, and the join reported
+`ok: 1 mods, 1 classes rebuilt, load 702 ms, total 2189 ms` with 0 errors
+(`core/run/overnight-retry/report-join.txt`; log copied to `build/overnight/client-retry3-run.log`).
+Earlier runs of this scenario without the `globalMixinList` cleanup exposed the gap and are why
+the fix is in `LiveMixins.forget`.
 
 ### Installer end-to-end (0.2.0)
 
@@ -167,14 +182,31 @@ In `build/overnight/inst-e2e` with a pre-existing `launcher_profiles.json` (a `k
   before changing anything;
 - headless no-argument invocation printed help and exited instead of install.
 
+### Re-run after the self-review fixes (2026-12-15)
+
+The eight-mod hop test (A → A → B → A, empty cache, `pulse.autoTrust=true`) was repeated with the
+fixed build: first join 390 mixins in 9 configs, 196 classes rebuilt, 5 registry entries, 0 load
+errors, live load **3882 ms** (total **5699 ms**); A again instant; B switched AppleSkin off (1
+listener, 8 classes, 0 errors); back on A AppleSkin reactivated (1 listener, 8 classes, 0 errors,
+live load **596 ms**, total **2411 ms**; the narrower catch-up source list removed the previous
+1.5 s reactivation cost). The only new log line is a warning, not an error:
+`jei.mixins.json: 1 of 12 declared mixins were not prepared` for JEI's optional Amecs compatibility
+mixin, which Mixin legitimately drops because Amecs is not installed.
+
+The installer was also re-run into a fresh directory without a pre-existing `launcher_profiles.json`:
+the first run wrote an empty `{}` `.pulse-backup`, the second run reused the runtime and Fabric
+profile and left that backup unchanged, and the profile contained `pulse-26.3`.
+
 ### Follow-up self-review
 
 After the first 0.2.0 verification, an adversarial review of the diff produced 16 findings (16 confirmed
 by an independent verifier pass). Fixes: the multi-file download completion race (main-thread completion
-count instead of `waiting.isEmpty()`), rollback forgetting Mixin's static `registeredConfigs` /
-`Config.allConfigs` so a reconnecting retry can register the same mixin configs again, catch-up limited
+count instead of `waiting.isEmpty()`), rollback forgetting Mixin's static `registeredConfigs`, `Config.allConfigs`, the pending queue and
+`MixinConfig.globalMixinList` so a reconnecting retry can register and prepare the same mixin
+configs again (verified in-game with the synthetic fail-first mod below), catch-up limited
 to the newly applied/ reactivated configs while guards still use every active config, the prepared-mixin
-count check now reading the real `IMixinConfig.getPlugin()` (it was dead code before), conflict/breaks
+count check now reads the real `IMixinConfig.getPlugin()` and logs a warning rather than failing (JEI's
+optional Amecs compatibility mixin is legitimately dropped during preparation), conflict/breaks
 validation in both directions for installed and revived mods, shared nested jars tracking all parent ids,
 deferred TAR symlink/hardlink creation with component-wise resolution, root `.` entries accepted,
 pristine backup for fresh installs, compat-scan tolerating unknown jar-declared ids/Modrinth 404s,

@@ -56,7 +56,8 @@ Birleşik rapor çalışma kopyasında: `build/overnight/merged_findings.md` (gi
   değil, `ACTIVE` tüm Pulse config'leri; başka bir mod yüzünden yeniden inşa edilen sınıflarda
   Sodium/Lithium guard prologları korunur. `toggle` kapatmada da kaynakları geçirir.
 - **Mixin hazırlık hataları:** `register` kabul edilmeyen config adını hata verir; `checkPrepared`
-  plugin'siz config'lerde beklenen/ kalan mixin sayısını karşılaştırır (sessizce düşen mixin'ler raporlanır).
+  plugin'siz config'lerde beklenen/kalan mixin sayısını karşılaştırıp farkı uyarı olarak loglar (isteğe bağlı
+  hedefi olmayan mixin'ler örn. JEI/Amecs meşru olarak düşebildiği için hata değil).
 - **keepShape/lazy sınıflar:** varsayılan davranış `-Dpulse.keepStructuralMixins=true` (eski, uzun süre
   test edilmiş davranış: yapı değiştiren mixin'li modlar restart'a kadar açık kalır). `false` seçilirse
   keepShape devrede; `keptReason` artık Pulse'ın yeniden tanımlamadığı geç yüklenmiş hedef sınıfları
@@ -136,6 +137,26 @@ Birleşik rapor çalışma kopyasında: `build/overnight/merged_findings.md` (gi
   varken bozuk `--runtime-archive` SHA-512 hatasıyla dönüp değişiklik yapmadan çıktı (exit 1);
   headless argümansız çalıştırma kurulum yapmadan yardım yazdı.
 
+## Düzeltme sonrası yeniden doğrulama
+
+- Aynı 8 modlu hop testi (boş önbellek, A→A→B→A) düzeltmelerden sonra tekrar geçti: ilk join
+  390 mixin / 9 config, 196 sınıf, 5 kayıt, 0 hata, canlı yükleme 3882 ms (toplam 5699 ms);
+  B'de AppleSkin kapandı (8 sınıf, 0 hata); A'da 596 ms'de geri açıldı (toplam 2411 ms, 0 hata —
+  catch-up kaynaklarını daraltmak yeniden açılışı ~1.5 sn'den ~0.6 sn'ye indirdi). Tek yeni log
+  satırı uyarı: JEI'nin isteğe bağlı Amecs mixin'i hazırlıkta düşüyor (hata değil).
+- Installer, `launcher_profiles.json` olmayan boş bir dizinde yeniden denendi: ilk kurulum `{}`
+  `.pulse-backup` yazdı, ikinci çalıştırma runtime/Fabric profilini yeniden kullandı ve yedeği
+  korudu.
+- Rollback + aynı süreçte tekrar bağlanma testi (`pulse_retrytest` geçici modu: Hud mixin'i +
+  ilk çağrıda hata atan, ikincide geçen client entrypoint): ilk deneme 1 mixin uyguladı ve rollback
+  oldu; aynı süreçte yeniden bağlanınca mixin yeniden kaydedilip hazırlandı (Mixin'in statik
+  `globalMixinList` temizliği de gerekliydi), 1 sınıf yeniden inşa edildi, entrypoint ikinci kez
+  başarılı oldu; sonuç `ok: 1 mods, 1 classes rebuilt, load 702 ms, total 2189 ms`, 0 hata
+  (`core/run/overnight-retry/report-join.txt`).
+- Compat-scan `lambdynamiclights` (script düzeltmesi sonrası): OK; sunucu manifesti tek üst düzey
+  mod (`lambdynlights`) yayınladı, istemci jar'ı ve içindeki 7 nested kütüphaneyi indirip canlı
+  yükledi (8 mod, 37 mixin / 6 config, 39 sınıf, mevcut Screen üzerinde 7 alan, 0 hata, 2848 ms).
+
 ## Bağımsız öz-inceleme (03:00–03:25)
 
 0.2.0 farkı 3 gözden geçirici + çürütme doğrulayıcısıyla ayrıca tarandı; 16 bulgunun tamamı
@@ -146,7 +167,8 @@ doğrulandı. Düzeltilenler:
   başarısız oluyordu (`LiveMixins.forget`).
 - **Orta:** catch-up yalnızca yeni uygulanan/yeniden açılan config'lerin kaynaklarıyla yapılıyor
   (guard'lar hâlâ tüm aktif kaynakları kullanıyor); `checkPrepared` artık gerçek
-  `IMixinConfig.getPlugin()` sonucunu kontrol ediyor (önceden dead code); `CONFLICTS`/`BREAKS`
+  `IMixinConfig.getPlugin()` sonucunu kontrol ediyor; sayı uyuşmazlığı hata değil uyarı (JEI'nin isteğe
+  bağlı Amecs mixin'i gibi hedefi olmayan mixin'ler meşru olarak düşüyor); `CONFLICTS`/`BREAKS`
   kurulu ve revive edilen modların beyanları için de iki yönlü denetleniyor; paylaşılan nested
   jar'lar tüm ebeveyn id'lerini tutuyor (`parentIds`); TAR symlink/hardlink oluşturma dosya
   çıkarmadan sonraya ertelendi ve hedefler bileşen bileşen gerçek yola çözülüyor; hardlink
