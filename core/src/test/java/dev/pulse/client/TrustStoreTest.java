@@ -11,6 +11,8 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import dev.pulse.net.PulsePayloads;
+
 class TrustStoreTest {
     @TempDir
     Path temp;
@@ -39,6 +41,16 @@ class TrustStoreTest {
         assertEquals("localhost:25565", JoinFlow.ServerIdentity.normalizeAddress("localhost"));
         assertEquals("localhost:25565", JoinFlow.ServerIdentity.normalizeAddress("LOCALHOST:25565"));
         assertEquals("play.example.com:25570", JoinFlow.ServerIdentity.normalizeAddress("play.example.com:25570"));
+    }
+
+    @Test
+    void manifestVersionTruncationMatchesPrefix() {
+        String longVersion = "v".repeat(PulsePayloads.MAX_VERSION) + "-build.42";
+        String wire = longVersion.substring(0, PulsePayloads.MAX_VERSION);
+        assertTrue(JoinFlow.versionMatches(longVersion, wire));
+        assertTrue(JoinFlow.versionMatches("1.0", "1.0"));
+        assertFalse(JoinFlow.versionMatches("1.1", "1.0"));
+        assertFalse(JoinFlow.versionMatches("1.0-extra", "1.0"), "short versions still require an exact match");
     }
 
     @Test

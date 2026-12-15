@@ -9,7 +9,7 @@ $env:JAVA_HOME='C:\Program Files\Java\jdk-25.0.4'
 .\gradlew.bat build --warning-mode all
 ```
 
-Result: **BUILD SUCCESSFUL**, no compiler or Gradle deprecation warnings. `./gradlew test` runs 25 JUnit 5 unit tests (9 installer, 16 core), all passing; `build` includes them.
+Result: **BUILD SUCCESSFUL**, no compiler or Gradle deprecation warnings. `./gradlew test` runs 29 JUnit 5 unit tests (12 installer, 17 core), all passing; `build` includes them.
 
 ## Installer
 
@@ -113,13 +113,12 @@ Problems found and fixed on the way:
 
 ### Unit tests
 
-`./gradlew test` → 25 tests, 0 failures: payload count/size/format bounds and the file-transfer guard
+`./gradlew test` → 29 tests, 0 failures: payload count/size/format bounds and the file-transfer guard
 (`PulsePayloadsTest`), trust store persistence and address normalization (`TrustStoreTest`), consent screen scroll key mapping/clamping (`ConsentScreenScrollTest`), abstract
 `$self()` mixin aliasing, reactivation catch-up and `@Shadow` static reads during alias class
 initialization (`LateMixinCompatTest`), class-tweaker target parsing
 and enum-constant heuristics (`LiveHelpersTest`), and installer JSON, Fabric profile validation/reuse,
-TAR/ZIP traversal and symlink-chain safety, download limits/timeout, launcher profile backup and
-re-install behaviour (`InstallerTest`).
+TAR/ZIP traversal, component-wise symlink-chain resolution, root-directory entries, download limits/timeout, pristine launcher profile backup (including a fresh install without an existing profile) and re-install behaviour (`InstallerTest`).
 
 ### In-game hop test (eight mods → three synthetic mods → eight mods)
 
@@ -167,6 +166,22 @@ In `build/overnight/inst-e2e` with a pre-existing `launcher_profiles.json` (a `k
 - a 4-byte wrong `--runtime-archive` with the runtime already installed exited 1 with a SHA-512 mismatch
   before changing anything;
 - headless no-argument invocation printed help and exited instead of install.
+
+### Follow-up self-review
+
+After the first 0.2.0 verification, an adversarial review of the diff produced 16 findings (16 confirmed
+by an independent verifier pass). Fixes: the multi-file download completion race (main-thread completion
+count instead of `waiting.isEmpty()`), rollback forgetting Mixin's static `registeredConfigs` /
+`Config.allConfigs` so a reconnecting retry can register the same mixin configs again, catch-up limited
+to the newly applied/ reactivated configs while guards still use every active config, the prepared-mixin
+count check now reading the real `IMixinConfig.getPlugin()` (it was dead code before), conflict/breaks
+validation in both directions for installed and revived mods, shared nested jars tracking all parent ids,
+deferred TAR symlink/hardlink creation with component-wise resolution, root `.` entries accepted,
+pristine backup for fresh installs, compat-scan tolerating unknown jar-declared ids/Modrinth 404s,
+duplicate manifest hashes rejected, wire-truncated versions matched consistently, and docs corrected
+(per-completed-file timeout, field-adding rather than any late-loaded target).
+The full build/test suite and the in-game hop test were re-run after these fixes (see the final log
+summaries in `build/overnight/`).
 
 ### Remaining limits for this record
 

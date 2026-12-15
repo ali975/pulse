@@ -2,7 +2,9 @@ package dev.pulse.live;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.Map;
 
 import net.fabricmc.loader.impl.ModContainerImpl;
@@ -26,8 +28,8 @@ public final class LiveMod {
     public final List<Object> contributions = new ArrayList<>();
     /** False after the player left the server that needed this mod; its code stays loaded but is disconnected. */
     public boolean active = true;
-    /** For a jar-in-jar library, the id of the mod whose jar contained it (null for top-level mods). */
-    public String parentId;
+    /** Ids of the mods whose jars bundle this jar-in-jar library (empty for top-level mods). */
+    public final Set<String> parentIds = new LinkedHashSet<>();
 
     public LiveMod(Path path, String sha256, LoaderModMetadata metadata) {
         this.path = path;

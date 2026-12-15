@@ -6,7 +6,7 @@ Pulse loads server mods during Minecraft's configuration phase. The client is al
 
 1. **Manifest.** During the configuration phase, the server publishes a manifest of its ordinary Fabric mods and their SHA-256 hashes.
 2. **Consent.** The client shows the full mod list as a scrollable page (mod id, name, version, size and a SHA-256 prefix), titled by the server's address. Nothing is downloaded or loaded until the player accepts.
-3. **Download and verification.** Missing jars are streamed from the server. Each jar is checked against the SHA-256 in the manifest before it is accepted, and again right before loading together with its `fabric.mod.json` id/version (which must match the manifest entry the player approved). Accepted files go into the local cache. A server can only send files the client requested, up to the declared size; waiting has a timeout (120 s by default) and can be cancelled.
+3. **Download and verification.** Missing jars are streamed from the server. Each jar is checked against the SHA-256 in the manifest before it is accepted, and again right before loading together with its `fabric.mod.json` id/version (which must match the manifest entry the player approved). Accepted files go into the local cache. A server can only send files the client requested, up to the declared size; waiting fails cleanly if no complete file arrives for 120 s (`-Dpulse.transferTimeoutMs`) and can be cancelled.
 4. **Live load.** Pulse creates live mod containers, registers the mods' mixin configurations and rebuilds classes that are already loaded. Mod entrypoints run, registries receive new entries, and late key mappings are added.
 5. **Resource reload.** A client resource reload makes the new textures and other assets visible.
 6. **Join.** The manifest and jar transfer happen during the configuration phase, before Fabric registry synchronization. The normal join then completes and the player enters the world.
@@ -50,7 +50,7 @@ Switch-off is all-or-nothing per mod, and it is transactional: if a rebuild or l
 - it replaces an engine part (renderer plugins such as Sodium);
 - its mixins added fields to classes that are already loaded (Lithium and JEI in the test), because those fields cannot be taken away from a running class;
 - a mod that stays on depends on it (MezzConfig for JEI);
-- a target class loaded after the mod's mixins arrived.
+- its mixins added fields to a target class that loaded after the mod arrived.
 
 `-Dpulse.keepStructuralMixins=false` opts into the experimental keepShape path: classes Pulse itself rebuilt keep the members their switched-off mixins added, so those mods can be switched off; classes loaded later still keep their mod on.
 
@@ -60,6 +60,6 @@ Block, item and entity registry entries stay registered but unused until restart
 
 ## Keepalive
 
-On 2026-12-11 the eight-mod first join had a live load of 2.965 s (4.236 s total), and the connection stayed open. Keepalive replies are sent from the network thread during the load. The window also keeps processing events during a load, so Windows no longer marks the game "Not responding". Waiting for files has a 120 s inactivity timeout (`-Dpulse.transferTimeoutMs`); the loading screen can be cancelled with Esc or its Cancel button.
+On 2026-12-11 the eight-mod first join had a live load of 2.965 s (4.236 s total), and the connection stayed open. Keepalive replies are sent from the network thread during the load. The window also keeps processing events during a load, so Windows no longer marks the game "Not responding". Waiting for files fails if no complete file arrives for 120 s (`-Dpulse.transferTimeoutMs`; a single very slow transfer counts as waiting, so raise it on slow links); the loading screen can be cancelled with Esc or its Cancel button.
 
 Long loads can still exceed a server's configuration timeout. That limitation remains, and the 2026-12-11 result is not a guarantee for larger sets.

@@ -362,16 +362,43 @@ public final class LiveModLoader {
             }
         }
         List<Available> others = availableMods(batch, revive);
+        Set<String> modIds = new HashSet<>(mod.metadata.getProvides());
+        modIds.add(mod.id());
+        Version modVersion = mod.metadata.getVersion();
         for (ModDependency dep : mod.metadata.getDependencies()) {
             if (dep.getKind() != ModDependency.Kind.CONFLICTS && dep.getKind() != ModDependency.Kind.BREAKS) continue;
             for (Available other : others) {
                 if (other.id.equals(mod.id()) || !other.ids.contains(dep.getModId())) continue;
                 if (dep.matches(other.version)) {
-                    errors.add(mod.id() + (dep.getKind() == ModDependency.Kind.BREAKS ? " breaks " : " conflicts with ")
-                            + other.id + " " + other.version.getFriendlyString() + ", which is present");
+                    addConflict(errors, mod.id(), dep.getKind(), other.id + " " + other.version.getFriendlyString());
                 }
             }
         }
+        // Conflicts/breaks declared by mods that are already present or coming back from the previous server count
+        // too: Fabric Loader would refuse those combinations at startup as well.
+        for (ModContainer container : FabricLoader.getInstance().getAllMods()) {
+            checkDeclarations(container.getMetadata().getId(), container.getMetadata().getDependencies(), mod, modIds, modVersion, errors);
+        }
+        for (LiveMod revived : revive) {
+            if (revived.id().equals(mod.id())) continue;
+            checkDeclarations(revived.id(), revived.metadata.getDependencies(), mod, modIds, modVersion, errors);
+        }
+    }
+
+    private static void checkDeclarations(String owner, Collection<ModDependency> dependencies, LiveMod newcomer,
+                                          Set<String> newcomerIds, Version newcomerVersion, List<String> errors) {
+        for (ModDependency dep : dependencies) {
+            if (dep.getKind() != ModDependency.Kind.CONFLICTS && dep.getKind() != ModDependency.Kind.BREAKS) continue;
+            if (!newcomerIds.contains(dep.getModId())) continue;
+            if (dep.matches(newcomerVersion)) {
+                addConflict(errors, owner, dep.getKind(), newcomer.id() + " " + newcomerVersion.getFriendlyString());
+            }
+        }
+    }
+
+    private static void addConflict(List<String> errors, String owner, ModDependency.Kind kind, String target) {
+        String message = owner + (kind == ModDependency.Kind.BREAKS ? " breaks " : " conflicts with ") + target + ", which is present";
+        if (!errors.contains(message)) errors.add(message);
     }
 
     private record Available(String id, Version version, Set<String> ids) {
@@ -464,11 +491,12 @@ public final class LiveModLoader {
 
     private static void collect(LiveMod mod, Path nestedCache, Map<String, LiveMod> batch, List<String> errors,
             String parentId, List<LiveMod> revive) {
-        mod.parentId = parentId;
+        if (parentId != null) mod.parentIds.add(parentId);
         LiveMod prior = LOADED.get(mod.id());
         if (prior != null && !prior.active) {
             // Loaded earlier in this game and switched off: the same file is switched back on, never loaded twice.
             if (prior.sha256.equals(mod.sha256)) {
+                if (parentId != null) prior.parentIds.add(parentId);
                 reviveTree(prior, revive);
             } else if (parentId == null) {
                 errors.add(mod.id() + " " + mod.version() + " conflicts with " + prior.version() + " loaded earlier in this game (restart to switch)");
@@ -476,7 +504,9 @@ public final class LiveModLoader {
             return;
         }
         if (prior != null && prior.sha256.equals(mod.sha256)) {
-            // Already active. Bring any nested library that was left inactive back with it.
+            // Already active. Bring any nested library that was left inactive back with it, and record the new parent
+            // when this exact jar is shared by more than one mod.
+            if (parentId != null) prior.parentIds.add(parentId);
             if (parentId == null) reviveInactiveChildren(prior, revive);
             return;
         }
@@ -514,13 +544,13 @@ public final class LiveModLoader {
     private static void reviveTree(LiveMod root, List<LiveMod> revive) {
         if (!root.active && !revive.contains(root)) revive.add(root);
         for (LiveMod child : LiveModLoader.loaded()) {
-            if (root.id().equals(child.parentId)) reviveTree(child, revive);
+            if (child.parentIds.contains(root.id())) reviveTree(child, revive);
         }
     }
 
     private static void reviveInactiveChildren(LiveMod root, List<LiveMod> revive) {
         for (LiveMod child : LiveModLoader.loaded()) {
-            if (root.id().equals(child.parentId) && !child.active) reviveTree(child, revive);
+            if (child.parentIds.contains(root.id()) && !child.active) reviveTree(child, revive);
         }
     }
 

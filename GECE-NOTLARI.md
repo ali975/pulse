@@ -30,7 +30,7 @@ Birleşik rapor çalışma kopyasında: `build/overnight/merged_findings.md` (gi
   çözülmeden reddedilir. `MAX_FILE` 256 MiB → 64 MiB. `Result` mesajı 4096 karaktere kırpılır.
 - **İstemci akışı:** yinelenen manifest yok sayılır (ekran/onay takası engellendi); bağlantı kesilmesi
   ve yeni bağlantı başlangıcında akış iptal edilir (`mc.execute` kuyruğundaki bayat görevler);
-  dosya bekleme zaman aşımı (`pulse.transferTimeoutMs`, varsayılan 120 sn), iptal edilebilir
+  dosya başına 120 sn tamamlanma zaman aşımı (`pulse.transferTimeoutMs`), iptal edilebilir
   `LoadingScreen` (Esc/Cancel); sonuç gönderimi kapalı oturumda patlamaz; başarısız sonrası sunucu
   bağlantıyı kapatmazsa 5 sn içinde yerel bağlantı kesilir; indirme/kaydetme hataları sunucuya
   yerel yol sızdırmaz; sürüm çakışması mesajı sunucuya sürüm numarası göndermez.
@@ -102,7 +102,7 @@ Birleşik rapor çalışma kopyasında: `build/overnight/merged_findings.md` (gi
 ## Doğrulama
 
 - `./gradlew build --warning-mode all`: BUILD SUCCESSFUL, 0 uyarı.
-- Birim testleri: 25/25 geçti (installer 9, core 16).
+- Birim testleri: 29/29 geçti (installer 12, core 17).
 - Oyun içi hop testi (A: 8 mod → A → B: 3 sentetik → A), boş önbellekle,
   `-Dpulse.autoTrust=true`: ilk join 390 mixin / 9 config, 196 sınıf, 5 kayıt, 40 tuş ataması,
   0 hata, canlı yükleme 4419 ms (toplam 6360 ms). B'de AppleSkin kapatıldı (1 listener, 8 sınıf,
@@ -135,6 +135,28 @@ Birleşik rapor çalışma kopyasında: `build/overnight/merged_findings.md` (gi
   ikinci çalıştırma runtime ve Fabric profilini yeniden kullandı, backup'a dokunmadı; mevcut runtime
   varken bozuk `--runtime-archive` SHA-512 hatasıyla dönüp değişiklik yapmadan çıktı (exit 1);
   headless argümansız çalıştırma kurulum yapmadan yardım yazdı.
+
+## Bağımsız öz-inceleme (03:00–03:25)
+
+0.2.0 farkı 3 gözden geçirici + çürütme doğrulayıcısıyla ayrıca tarandı; 16 bulgunun tamamı
+doğrulandı. Düzeltilenler:
+- **Yüksek:** çoklu dosya indirme yarışı (tamamlanma artık ana thread'de sayılıyor; `loadAll` bir
+  kez çalışıyor); rollback sonrası Mixin'in statik `registeredConfigs` / `Config.allConfigs` /
+  bekleyen kuyruğu unutulmadığı için tekrar bağlantıda mixin config'lerinin yeniden kaydı
+  başarısız oluyordu (`LiveMixins.forget`).
+- **Orta:** catch-up yalnızca yeni uygulanan/yeniden açılan config'lerin kaynaklarıyla yapılıyor
+  (guard'lar hâlâ tüm aktif kaynakları kullanıyor); `checkPrepared` artık gerçek
+  `IMixinConfig.getPlugin()` sonucunu kontrol ediyor (önceden dead code); `CONFLICTS`/`BREAKS`
+  kurulu ve revive edilen modların beyanları için de iki yönlü denetleniyor; paylaşılan nested
+  jar'lar tüm ebeveyn id'lerini tutuyor (`parentIds`); TAR symlink/hardlink oluşturma dosya
+  çıkarmadan sonraya ertelendi ve hedefler bileşen bileşen gerçek yola çözülüyor; hardlink
+  kopyaları bütçeye sayılıyor; `compat-scan` bilinmeyen jar bağımlılıklarında/Modrinth 404'te
+  satırı düşürmüyor.
+- **Düşük:** kök `.`/`./` dizin girdileri kabul ediliyor; launcher profili hiç yokken de ilk
+  kurulumda `{}` yedeği yazılıyor; manifestte yinelenen sha reddediliyor; 128 karaktere kırpılan
+  sürümler kurulu mod karşılaştırmasında da eşleşiyor; dokümanlar 120 sn'nin "tamamlanmış dosya
+  başına" zaman aşımı olduğunu ve geç yüklenen hedeflerde yalnızca alan ekleyen mixin'lerin modu
+  açık tuttuğunu doğru yazıyor.
 
 ## Bilinen kalan sınırlar / yapılacaklar
 - `LateMixinCompat` artık `@Inject(target=@Desc(...))` seçicilerini tanıyor ve alias `<clinit>`'i

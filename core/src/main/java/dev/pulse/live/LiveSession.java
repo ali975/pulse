@@ -115,7 +115,7 @@ public final class LiveSession {
             grew = false;
             for (LiveMod mod : LiveModLoader.loaded()) {
                 boolean kept = keep.contains(mod.id())
-                        || (mod.parentId != null && keep.contains(mod.parentId))
+                        || mod.parentIds.stream().anyMatch(keep::contains)
                         || providesAny(mod, keep);
                 if (!kept) continue;
                 if (keep.add(mod.id())) grew = true;
@@ -310,6 +310,9 @@ public final class LiveSession {
             } catch (Throwable t) {
                 errors.add("rolling back mixins failed: " + LiveMixins.describe(t));
             }
+            // Registered Config objects outlive the processor list in Mixin's static caches; forget them so the
+            // same config names can be registered fresh on the retry instead of silently becoming no-ops.
+            LiveMixins.forget(handles);
         }
         try {
             parkListeners(list, errors);

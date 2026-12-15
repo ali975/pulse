@@ -32,9 +32,14 @@ $loaders = [uri]::EscapeDataString('["fabric"]')
 $versions = [uri]::EscapeDataString("[""$GameVersion""]")
 
 function Get-LatestVersion([string] $project) {
-    $list = Invoke-RestMethod -Headers $headers "https://api.modrinth.com/v2/project/$project/version?loaders=$loaders&game_versions=$versions"
-    if (-not $list) { return $null }
-    return $list[0]
+    try {
+        $list = Invoke-RestMethod -Headers $headers "https://api.modrinth.com/v2/project/$project/version?loaders=$loaders&game_versions=$versions" -ErrorAction Stop
+        if (-not $list) { return $null }
+        return $list[0]
+    } catch {
+        # 404 for a jar-declared dependency id that is really a bundled library, or a transient API error.
+        return $null
+    }
 }
 
 function Get-Jar($version) {
@@ -72,7 +77,8 @@ function Get-DeclaredDepends([string] $jar) {
 function Resolve-Jars([string] $slug) {
     $seen = @{}; $jars = [System.Collections.Generic.List[string]]::new(); $names = [System.Collections.Generic.List[string]]::new()
     $warnings = [System.Collections.Generic.List[string]]::new()
-    $queue = [System.Collections.Generic.Queue[string]]::new(); $queue.Enqueue($slug)
+    $origin = @{} # 'root' | 'modrinth' | 'jar' - how an id entered the queue
+    $queue = [System.Collections.Generic.Queue[string]]::new(); $queue.Enqueue($slug); $origin[$slug] = 'root'
     while ($queue.Count -gt 0) {
         $p = $queue.Dequeue()
         if ($seen.ContainsKey($p)) { continue }
@@ -80,9 +86,10 @@ function Resolve-Jars([string] $slug) {
         $v = Get-LatestVersion $p
         if (-not $v) {
             if ($p -eq $slug) { throw "no $GameVersion Fabric version of '$slug'" }
-            # Cross-loader Modrinth metadata can point at a Forge-only project; leave the server to report a real
-            # missing Fabric dependency instead of aborting the whole scan row.
-            $warnings.Add("no Fabric $GameVersion build for dependency '$p'")
+            # Cross-loader Modrinth metadata can point at a Forge-only project, and a jar can declare a dependency
+            # id that is really a bundled library. Only warn for explicit Modrinth dependencies; either way let
+            # the server report a genuinely missing Fabric dependency instead of aborting the whole scan row.
+            if ($origin[$p] -eq 'modrinth') { $warnings.Add("no Fabric $GameVersion build for dependency '$p'") }
             continue
         }
         if ($seen.ContainsKey($v.project_id) -and $p -ne $v.project_id) { continue }
@@ -91,13 +98,18 @@ function Resolve-Jars([string] $slug) {
         $jar = Get-Jar $v
         $jars.Add($jar); $names.Add("$label $($v.version_number)")
         foreach ($d in $v.dependencies) {
-            if ($d.dependency_type -eq 'required' -and $d.project_id -and $d.project_id -ne $fabricApiId) { $queue.Enqueue($d.project_id) }
+            if ($d.dependency_type -eq 'required' -and $d.project_id -and $d.project_id -ne $fabricApiId) {
+                $queue.Enqueue($d.project_id)
+                if (-not $origin.ContainsKey($d.project_id) -or $origin[$d.project_id] -eq 'jar') { $origin[$d.project_id] = 'modrinth' }
+            }
         }
         # Modrinth's dependency list is sometimes incomplete; the jar's own fabric.mod.json is authoritative.
         foreach ($id in (Get-DeclaredDepends $jar)) {
             if ($id -in 'minecraft', 'java', 'fabricloader', 'fabric-api', 'fabric', 'pulse') { continue }
-            if ($knownSlugs.ContainsKey($id)) { $queue.Enqueue($knownSlugs[$id]) }
-            elseif ($id -notlike 'fabric-*-v*') { $queue.Enqueue($id) }
+            $dep = if ($knownSlugs.ContainsKey($id)) { $knownSlugs[$id] } else { $id }
+            if ($dep -like 'fabric-*-v*') { continue }
+            $queue.Enqueue($dep)
+            if (-not $origin.ContainsKey($dep)) { $origin[$dep] = 'jar' }
         }
     }
     return @{ Jars = $jars; Names = $names; Warnings = $warnings }

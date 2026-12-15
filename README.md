@@ -56,7 +56,7 @@ java -jar installer\build\libs\pulse-installer-0.2.0.jar --cli --minecraft-dir C
 
 Install Fabric Loader 0.20.1, Fabric API 0.169.0+26.3 and `pulse-core-0.2.0.jar` on the 26.3 server. Put the server's ordinary Fabric mods in `mods/` as usual. Pulse publishes their hashes and streams missing jars during configuration, before Fabric registry synchronization. Fabric API's own module jars are left out (the client installer provides the same Fabric API); other mods, including standalone libraries such as `fabric-language-kotlin`, are sent normally.
 
-The client shows every mod the server wants (a scrollable list with id, name, version, size and SHA-256 prefix) and asks for consent. Mods are executable programs: accepting a server manifest is a trust decision. Before anything is loaded, each downloaded jar is re-checked against its SHA-256 and its `fabric.mod.json` id/version must match the manifest entry that was shown. Accepted SHA-256 hashes are remembered per **server address** (not its MOTD) in `.pulse/trust.json`, and only after a successful load; `pulse.autoTrust` exists only for automated tests. Waiting for files has a timeout (120 s by default, `-Dpulse.transferTimeoutMs`) and the loading screen can be cancelled with Esc.
+The client shows every mod the server wants (a scrollable list with id, name, version, size and SHA-256 prefix) and asks for consent. Mods are executable programs: accepting a server manifest is a trust decision. Before anything is loaded, each downloaded jar is re-checked against its SHA-256 and its `fabric.mod.json` id/version must match the manifest entry that was shown. Accepted SHA-256 hashes are remembered per **server address** (not its MOTD) in `.pulse/trust.json`, and only after a successful load; `pulse.autoTrust` exists only for automated tests. A transfer that delivers no complete file for 120 s fails cleanly (`-Dpulse.transferTimeoutMs`), and the loading screen can be cancelled with Esc.
 
 ## Verified in game
 
@@ -87,7 +87,7 @@ A mod is switched off completely or not at all. It **stays on until restart** wh
 - it replaces an engine part (renderer plugins such as Sodium);
 - its mixins added fields to classes that are already loaded (Lithium and JEI in the test), because those fields cannot be taken away from a running class;
 - a mod that stays on depends on it (MezzConfig for JEI);
-- a target class was loaded after the mod's mixins arrived (Pulse has no earlier shape for it).
+- its mixins added fields to a target class that loaded after the mod arrived.
 
 `-Dpulse.keepStructuralMixins=false` opts into the experimental member-preserving switch-off: fields/methods added to classes Pulse itself rebuilt are kept in place while mixin behaviour is removed. Classes loaded later still keep their mod on until restart.
 

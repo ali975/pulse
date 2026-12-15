@@ -169,19 +169,86 @@ class InstallerTest {
         assertThrows(IOException.class, () -> installer.untarGz(traversal, destination));
         assertFalse(Files.exists(temp.resolve("escape.txt")));
 
+        // A chain that walks two levels above the extraction root: b -> ".", a -> "b/..", c -> "a/..".
+        // With destination = sandbox/x/tar-out, the chain resolves to sandbox (two levels above root).
+        Path sandbox = Files.createDirectory(temp.resolve("sandbox"));
+        Files.createDirectory(sandbox.resolve("x"));
+        Path chainRoot = Files.createDirectory(sandbox.resolve("x/tar-out"));
+        Path secret = sandbox.resolve("outside.txt");
+        Files.writeString(secret, "original");
         Path chain = temp.resolve("chain.tar.gz");
         writeTarGz(chain, List.of(
                 entry("2", "b", null, ".", null),
                 entry("2", "a", null, "b/..", null),
                 entry("2", "c", null, "a/..", null),
-                entry("0", "c/launcher_profiles.json", null, null, "pwned".getBytes(StandardCharsets.UTF_8))));
-        Path outside = temp.resolve("launcher_profiles.json");
+                entry("0", "c/escaped.txt", null, null, "pwned".getBytes(StandardCharsets.UTF_8)),
+                entry("1", "stolen.txt", null, "b/../outside.txt", null)));
         try {
-            installer.untarGz(chain, destination);
+            installer.untarGz(chain, chainRoot);
         } catch (IOException expected) {
-            // On POSIX the symlink chain is detected and rejected; on Windows symlinks are skipped.
+            // On POSIX the escaping symlink chain is rejected; on Windows symlinks are skipped.
         }
-        assertFalse(Files.exists(outside), "a symlink chain must never let a TAR entry write outside the root");
+        assertFalse(Files.exists(sandbox.resolve("escaped.txt")), "a symlink chain must never write outside the root");
+        assertFalse(Files.exists(sandbox.resolve("x/escaped.txt")), "a symlink chain must never write outside the root");
+        assertFalse(Files.exists(chainRoot.resolve("stolen.txt")), "a hardlink must not copy an outside file into the root");
+        assertEquals("original", Files.readString(secret));
+    }
+
+    @Test
+    void symlinkResolutionCheckRejectsEscapingRelativeTargets() throws Exception {
+        Path root = Files.createDirectory(temp.resolve("res-root")).toRealPath();
+        Path sub = Files.createDirectory(root.resolve("sub")).toRealPath();
+        assertTrue(Installer.resolvesInsideRoot(root, sub, Path.of("../other")));
+        assertTrue(Installer.resolvesInsideRoot(root, sub, Path.of("child/file")));
+        assertFalse(Installer.resolvesInsideRoot(root, sub, Path.of("../../outside")));
+        assertFalse(Installer.resolvesInsideRoot(root, root, Path.of("../outside")));
+        // If the host lets us create symlinks, verify a chain is resolved and rejected.
+        try {
+            Path b = root.resolve("b");
+            Files.createSymbolicLink(b, Path.of("."));
+            assertFalse(Installer.resolvesInsideRoot(root, root, Path.of("b/..")));
+            assertFalse(Installer.resolvesInsideRoot(root, sub, Path.of("../b/..")));
+        } catch (UnsupportedOperationException | IOException | SecurityException ignored) {
+            // symlinks not available on this file system/user
+        }
+    }
+
+    @Test
+    void rootDirectoryEntriesNamedDotAreAccepted() throws Exception {
+        Installer installer = new Installer(line -> { }, Installer.byId("windows-x64"));
+        Path destination = Files.createDirectory(temp.resolve("dot-out"));
+        Path archive = temp.resolve("dot.tar.gz");
+        writeTarGz(archive, List.of(
+                entry("5", "./", null, null, null),
+                entry("5", "./sub/", null, null, null),
+                entry("0", "./sub/a.txt", null, null, "ok".getBytes(StandardCharsets.UTF_8))));
+        installer.untarGz(archive, destination);
+        assertEquals("ok", Files.readString(destination.resolve("sub/a.txt")));
+
+        Path zipFile = temp.resolve("dot.zip");
+        try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(zipFile))) {
+            zip.putNextEntry(new ZipEntry("./"));
+            zip.closeEntry();
+            zip.putNextEntry(new ZipEntry("./b.txt"));
+            zip.write("zip".getBytes(StandardCharsets.UTF_8));
+            zip.closeEntry();
+        }
+        Installer.unzip(zipFile, destination);
+        assertEquals("zip", Files.readString(destination.resolve("b.txt")));
+    }
+
+    @Test
+    void freshInstallBackupStaysPristine() throws Exception {
+        Path minecraft = Files.createDirectory(temp.resolve("fresh-mc"));
+        Installer installer = new Installer(line -> { }, Installer.byId("windows-x64"));
+        installer.updateLauncherProfiles(minecraft, minecraft.resolve("pulse"), minecraft.resolve("pulse/pulse-agent.jar"),
+                minecraft.resolve("runtime/jbr/bin/java"));
+        Path backup = minecraft.resolve("launcher_profiles.json.pulse-backup");
+        assertTrue(Files.exists(backup), "a fresh install still records the empty pre-Pulse state");
+        assertFalse(Files.readString(backup).contains("pulse-26.3"));
+        installer.updateLauncherProfiles(minecraft, minecraft.resolve("pulse"), minecraft.resolve("pulse/pulse-agent.jar"),
+                minecraft.resolve("runtime/jbr/bin/java"));
+        assertFalse(Files.readString(backup).contains("pulse-26.3"), "re-running must not back up a Pulse-modified file");
     }
 
     @Test

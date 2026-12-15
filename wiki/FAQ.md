@@ -10,7 +10,7 @@ No. Pulse is installed as a profile in the official Minecraft launcher. You sele
 
 ### Do I need to restart Minecraft to join a Pulse server?
 
-No. Start the Pulse profile as usual; the server's mods load while the game is running. Switching between two versions of the same mod still needs a restart. Some mods also stay loaded until restart for other reasons: they replace an engine part (such as Sodium), their mixins added fields to already loaded classes, they are needed by another mod that stays on, or one of their target classes loaded after their mixins arrived. `-Dpulse.keepStructuralMixins=false` opts into the experimental member-preserving switch-off for classes Pulse itself rebuilt.
+No. Start the Pulse profile as usual; the server's mods load while the game is running. Switching between two versions of the same mod still needs a restart. Some mods also stay loaded until restart for other reasons: they replace an engine part (such as Sodium), their mixins added fields to already loaded classes, they are needed by another mod that stays on, or their mixins added fields to a target class that loaded later. `-Dpulse.keepStructuralMixins=false` opts into the experimental member-preserving switch-off for classes Pulse itself rebuilt.
 
 ### Do I have to install the server's mods myself?
 

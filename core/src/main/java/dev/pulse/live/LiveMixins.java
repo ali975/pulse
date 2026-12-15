@@ -72,6 +72,7 @@ public final class LiveMixins {
                 return configured != null && (configured.equals(name) || configured.endsWith("/" + name));
             });
             if (!present) {
+                forget(added);
                 throw new IllegalStateException("mixin config was not accepted (missing or unreadable): " + name);
             }
         }
@@ -130,8 +131,9 @@ public final class LiveMixins {
             ACTIVE.addAll(added);
         }
 
-        Map<String, List<IMixinInfo>> sources = mixinSources(ACTIVE, targets);
-        Set<String> redefined = retransform(targets, transformer, processor, sources, errors, true, true);
+        Map<String, List<IMixinInfo>> guardSources = mixinSources(ACTIVE, targets);
+        Map<String, List<IMixinInfo>> changeSources = mixinSources(added, targets);
+        Set<String> redefined = retransform(targets, transformer, processor, guardSources, changeSources, errors, true, true);
         return new Outcome(added.size(), mixinCount, redefined, errors);
     }
 
@@ -143,7 +145,7 @@ public final class LiveMixins {
     private static void checkPrepared(Config handle, List<String> errors) {
         Object config = handle.getConfig();
         try {
-            if (Reflect.get(config, "plugin") != null) return; // plugins can legitimately filter mixins
+            if (((IMixinConfig) config).getPlugin() != null) return; // plugins can legitimately filter mixins
             int expected = sizeOf(Reflect.get(config, "mixinClasses"));
             String side = String.valueOf(MixinEnvironment.getCurrentEnvironment().getSide());
             if (side.equals("CLIENT")) expected += sizeOf(Reflect.get(config, "mixinClassesClient"));
@@ -211,10 +213,12 @@ public final class LiveMixins {
                 mixinCount += Reflect.<Integer>call(config, "getMixinCount", new Class<?>[0]);
             }
         }
-        // Guards and field catch-up must consider every mixin that is still active on a rebuilt class, not only
-        // the configs that changed in this call; otherwise rebuilding for another mod drops earlier guard code.
-        Map<String, List<IMixinInfo>> sources = mixinSources(ACTIVE, targets);
-        Set<String> redefined = retransform(targets, transformer, processor, sources, errors, enable, false);
+        // Guards must consider every mixin that is still active on a rebuilt class (otherwise rebuilding for
+        // another mod drops earlier guard code), but field/constructor catch-up belongs only to the configs whose
+        // mixins were newly applied: other active mods already initialized the objects they care about.
+        Map<String, List<IMixinInfo>> guardSources = mixinSources(ACTIVE, targets);
+        Map<String, List<IMixinInfo>> changeSources = enable ? mixinSources(changed, targets) : Map.of();
+        Set<String> redefined = retransform(targets, transformer, processor, guardSources, changeSources, errors, enable, false);
         return new Outcome(changed.size(), mixinCount, redefined, errors);
     }
 
@@ -297,7 +301,8 @@ public final class LiveMixins {
 
     /** Rebuilds the given classes if they are loaded. Classes that are not loaded yet pick the changes up on load. */
     public static Set<String> retransform(Set<String> targets, IMixinTransformer transformer, Object processor,
-            Map<String, List<IMixinInfo>> sources, List<String> errors, boolean catchUp, boolean firstLoad) {
+            Map<String, List<IMixinInfo>> guardSources, Map<String, List<IMixinInfo>> changeSources,
+            List<String> errors, boolean catchUp, boolean firstLoad) {
         Set<String> redefined = new LinkedHashSet<>();
         if (targets.isEmpty()) return redefined;
         FabricLauncher launcher = FabricLauncherBase.getLauncher();
@@ -320,7 +325,7 @@ public final class LiveMixins {
                     continue;
                 }
                 byte[] rebuilt = transformer.transformClassBytes(name, name, original);
-                rebuilt = LateMixinCompat.addInstanceGuards(name, original, rebuilt, sources.getOrDefault(name, List.of()));
+                rebuilt = LateMixinCompat.addInstanceGuards(name, original, rebuilt, guardSources.getOrDefault(name, List.of()));
                 rebuilt = keepAccess(e.getValue(), rebuilt);
                 rebuilt = keepShape(name, rebuilt, e.getValue());
                 if (e.getValue().isEnum() && changesFields(e.getValue(), rebuilt)) {
@@ -375,7 +380,7 @@ public final class LiveMixins {
                 String name = definition.getDefinitionClass().getName();
                 List<String> own = new ArrayList<>();
                 LateMixinCompat.initializeStaticFields(definition.getDefinitionClass(), fieldsBefore.getOrDefault(name, Set.of()),
-                        sources.getOrDefault(name, List.of()), own);
+                        changeSources.getOrDefault(name, List.of()), own);
                 if (!own.isEmpty()) {
                     failed.add(definition);
                     failures.put(definition, own);
@@ -391,7 +396,7 @@ public final class LiveMixins {
                 String name = definition.getDefinitionClass().getName();
                 Class<?> clazz = definition.getDefinitionClass();
                 Set<String> before = fieldsBefore.getOrDefault(name, Set.of());
-                List<IMixinInfo> own = sources.getOrDefault(name, List.of());
+                List<IMixinInfo> own = changeSources.getOrDefault(name, List.of());
                 List<Field> added = LateMixinCompat.addedInstanceFields(clazz, before);
                 List<Field> watch;
                 if (firstLoad) {
@@ -539,6 +544,41 @@ public final class LiveMixins {
 
     public static boolean hasOriginal(String className) {
         return ORIGINALS.containsKey(className);
+    }
+
+    /**
+     * Fully forgets configs that were registered in a batch which is being rolled back. Mixin keeps a process-wide
+     * {@code registeredConfigs} set, a pending {@code getConfigs()} queue and a {@code Config.allConfigs} cache, so
+     * merely removing a config from the processor would make every later retry's {@code addConfiguration} a no-op.
+     * Clearing all three lets the same mixin configs be registered and selected again on the next join attempt.
+     */
+    @SuppressWarnings("deprecation")
+    public static void forget(List<Config> handles) {
+        if (handles == null || handles.isEmpty()) return;
+        try {
+            Set<?> registered = Reflect.getStatic(Mixins.class, "registeredConfigs");
+            Map<?, ?> allConfigs = Reflect.getStatic(Config.class, "allConfigs");
+            List<String> envConfigs = null;
+            try {
+                MixinEnvironment environment = MixinEnvironment.getCurrentEnvironment();
+                if (environment != null) envConfigs = environment.getMixinConfigs();
+            } catch (Throwable ignored) {
+                // environment list cleanup is best effort
+            }
+            Set<Config> pending = Mixins.getConfigs();
+            for (Config handle : handles) {
+                if (handle == null) continue;
+                String name = handle.getName();
+                pending.remove(handle);
+                if (registered != null) registered.remove(name);
+                if (allConfigs != null) allConfigs.remove(name);
+                if (envConfigs != null) envConfigs.remove(name);
+                ACTIVE.remove(handle);
+                REMOVED.remove(handle);
+            }
+        } catch (Throwable t) {
+            PulseLog.LOG.warn("Could not forget rolled-back mixin configs: {}", describe(t));
+        }
     }
 
     private static void clearErrorState(Object processor, List<String> errors, String where) {

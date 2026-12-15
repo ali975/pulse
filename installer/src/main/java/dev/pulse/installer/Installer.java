@@ -23,6 +23,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.HexFormat;
@@ -375,14 +376,16 @@ final class Installer {
 
     void updateLauncherProfiles(Path minecraftDir, Path gameDir, Path agent, Path java) throws Exception {
         Path file = minecraftDir.resolve("launcher_profiles.json");
+        Path backup = minecraftDir.resolve("launcher_profiles.json.pulse-backup");
         Map<String, Object> root;
         if (Files.isRegularFile(file)) {
             root = Json.object(Json.parse(Files.readString(file)));
-            Path backup = minecraftDir.resolve("launcher_profiles.json.pulse-backup");
             // Keep the first pre-Pulse backup pristine across re-installs.
             if (!Files.exists(backup)) Files.copy(file, backup);
         } else {
             root = new LinkedHashMap<>();
+            // Record that no launcher profile existed before Pulse, so a re-run does not back up a Pulse-only file.
+            if (!Files.exists(backup)) Files.writeString(backup, "{}\n");
         }
 
         Map<String, Object> profiles;
@@ -519,10 +522,12 @@ final class Installer {
                 Path target = root.resolve(name).normalize();
                 if (!target.startsWith(root)) throw new IOException("Unsafe ZIP entry: " + name);
                 if (entry.isDirectory()) {
+                    if (target.equals(root)) continue;
                     ensureParent(root, target);
                     rejectSymlinkTarget(target, "ZIP directory " + name);
                     Files.createDirectories(target);
                 } else {
+                    if (target.equals(root)) throw new IOException("Unsafe ZIP entry: " + name);
                     ensureParent(root, target);
                     rejectSymlinkTarget(target, "ZIP entry " + name);
                     try (OutputStream out = new BufferedOutputStream(Files.newOutputStream(target))) {
@@ -547,6 +552,8 @@ final class Installer {
             int skippedLinks = 0;
             int entries = 0;
             long total = 0;
+            List<String[]> pendingSymlinks = new ArrayList<>();
+            List<String[]> pendingHardlinks = new ArrayList<>();
             Map<String, String> pax = Map.of();
             byte[] header = new byte[512];
             while (true) {
@@ -604,6 +611,7 @@ final class Installer {
 
                 switch (type) {
                     case '0' -> {
+                        if (target.equals(root)) throw new IOException("Unsafe TAR entry: " + name);
                         if (size > MAX_EXTRACT_BYTES - total) throw new IOException("TAR expands beyond " + MAX_EXTRACT_BYTES + " bytes");
                         ensureParent(root, target);
                         rejectSymlinkTarget(target, "TAR entry " + name);
@@ -615,49 +623,74 @@ final class Installer {
                         in.skipNBytes(padded - size);
                     }
                     case '5' -> {
-                        ensureParent(root, target);
-                        rejectSymlinkTarget(target, "TAR directory " + name);
-                        Files.createDirectories(target);
+                        if (!target.equals(root)) {
+                            ensureParent(root, target);
+                            rejectSymlinkTarget(target, "TAR directory " + name);
+                            Files.createDirectories(target);
+                        }
                         in.skipNBytes(padded);
                     }
                     case '2' -> {
+                        // Symlinks are created after every regular entry so no later file can be written through
+                        // an attacker-planted link, and each link target is fully resolved before creation.
                         if (linkName.indexOf('\0') >= 0) throw new IOException("Unsafe TAR symbolic link: " + name);
-                        Path link;
-                        try {
-                            link = Path.of(linkName);
-                        } catch (java.nio.file.InvalidPathException e) {
-                            throw new IOException("Unsafe TAR symbolic link: " + name, e);
-                        }
-                        if (link.isAbsolute()) throw new IOException("Unsafe TAR symbolic link: " + name + " -> " + linkName);
-                        ensureParent(root, target);
-                        rejectSymlinkTarget(target, "TAR symbolic link " + name);
-                        Path resolved = target.getParent().toRealPath().resolve(link).normalize();
-                        if (!resolved.startsWith(root)) {
-                            throw new IOException("Unsafe TAR symbolic link: " + name + " -> " + linkName);
-                        }
-                        try {
-                            Files.createSymbolicLink(target, link);
-                        } catch (UnsupportedOperationException | IOException | SecurityException e) {
-                            skippedLinks++;
-                        }
+                        if (target.equals(root)) throw new IOException("Unsafe TAR symbolic link: " + name);
+                        pendingSymlinks.add(new String[]{name, linkName});
                         in.skipNBytes(padded);
                     }
                     case '1' -> {
                         if (linkName.indexOf('\0') >= 0) throw new IOException("Unsafe TAR hard link: " + name);
-                        Path existing;
-                        try {
-                            existing = root.resolve(linkName).normalize();
-                        } catch (java.nio.file.InvalidPathException e) {
-                            throw new IOException("Unsafe TAR hard link: " + name, e);
-                        }
-                        if (existing.startsWith(root) && Files.isRegularFile(existing, LinkOption.NOFOLLOW_LINKS)) {
-                            ensureParent(root, target);
-                            rejectSymlinkTarget(target, "TAR hard link " + name);
-                            Files.copy(existing, target, StandardCopyOption.REPLACE_EXISTING);
-                        }
+                        if (target.equals(root)) throw new IOException("Unsafe TAR hard link: " + name);
+                        pendingHardlinks.add(new String[]{name, linkName});
                         in.skipNBytes(padded);
                     }
                     default -> in.skipNBytes(padded);
+                }
+            }
+            for (String[] hardlink : pendingHardlinks) {
+                String name = hardlink[0];
+                String linkName = hardlink[1];
+                Path existing;
+                try {
+                    existing = root.resolve(linkName).normalize();
+                } catch (java.nio.file.InvalidPathException e) {
+                    throw new IOException("Unsafe TAR hard link: " + name, e);
+                }
+                if (!existing.startsWith(root) || !Files.exists(existing, LinkOption.NOFOLLOW_LINKS)) continue;
+                Path real = existing.toRealPath();
+                if (!real.startsWith(root)) throw new IOException("Unsafe TAR hard link: " + name + " -> " + linkName);
+                if (!Files.isRegularFile(real, LinkOption.NOFOLLOW_LINKS)) continue;
+                Path target = root.resolve(name).normalize();
+                ensureParent(root, target);
+                rejectSymlinkTarget(target, "TAR hard link " + name);
+                long length = Files.size(real);
+                if (length > MAX_EXTRACT_BYTES - total) throw new IOException("TAR expands beyond " + MAX_EXTRACT_BYTES + " bytes");
+                Files.copy(real, target, StandardCopyOption.REPLACE_EXISTING);
+                total += length;
+            }
+            for (String[] symlink : pendingSymlinks) {
+                String name = symlink[0];
+                String linkName = symlink[1];
+                Path link;
+                try {
+                    link = Path.of(linkName);
+                } catch (java.nio.file.InvalidPathException e) {
+                    throw new IOException("Unsafe TAR symbolic link: " + name, e);
+                }
+                if (link.isAbsolute()) throw new IOException("Unsafe TAR symbolic link: " + name + " -> " + linkName);
+                Path target = root.resolve(name).normalize();
+                if (!target.startsWith(root) || target.equals(root)) {
+                    throw new IOException("Unsafe TAR symbolic link: " + name);
+                }
+                ensureParent(root, target);
+                rejectSymlinkTarget(target, "TAR symbolic link " + name);
+                if (!resolvesInsideRoot(root, target.getParent(), link)) {
+                    throw new IOException("Unsafe TAR symbolic link: " + name + " -> " + linkName);
+                }
+                try {
+                    Files.createSymbolicLink(target, link);
+                } catch (UnsupportedOperationException | IOException | SecurityException e) {
+                    skippedLinks++;
                 }
             }
             if (skippedLinks > 0) {
@@ -671,6 +704,7 @@ final class Installer {
      * extraction root. Writing through an attacker-planted symlink chain can then never escape the directory.
      */
     private static void ensureParent(Path root, Path target) throws IOException {
+        if (target.equals(root)) return;
         Path parent = target.getParent();
         if (parent == null) throw new IOException("Unsafe path: " + target);
         Path probe = parent;
@@ -682,6 +716,40 @@ final class Installer {
         if (!parent.toRealPath().startsWith(root)) {
             throw new IOException("Unsafe path outside extraction root: " + target);
         }
+    }
+
+    /**
+     * Resolves a relative symlink target component by component, following every symlink already present on disk,
+     * and checks that the final location stays inside root. This catches chains such as b -> ".", a -> "b/.."
+     * whose lexical normalization looks harmless.
+     */
+    static boolean resolvesInsideRoot(Path root, Path base, Path relative) {
+        Path current;
+        try {
+            current = base.toRealPath();
+        } catch (IOException e) {
+            current = base.normalize();
+        }
+        if (!current.startsWith(root)) return false;
+        for (Path part : relative) {
+            String name = part.toString();
+            if (name.isEmpty() || name.equals(".")) continue;
+            if (name.equals("..")) {
+                current = current.getParent();
+                if (current == null || !current.startsWith(root)) return false;
+                continue;
+            }
+            current = current.resolve(name);
+            if (Files.exists(current, LinkOption.NOFOLLOW_LINKS)) {
+                try {
+                    current = current.toRealPath();
+                } catch (IOException e) {
+                    return false;
+                }
+                if (!current.startsWith(root)) return false;
+            }
+        }
+        return current.startsWith(root);
     }
 
     private static void rejectSymlinkTarget(Path target, String what) throws IOException {

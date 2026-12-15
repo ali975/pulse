@@ -13,13 +13,13 @@
 - it replaces an engine part, such as a renderer plugin like Sodium;
 - its mixins added fields to classes that are already loaded (Lithium and JEI in the test), because those fields cannot be taken away from a running class;
 - a mod that stays on depends on it (MezzConfig for JEI);
-- a target class was loaded after the mod's mixins arrived.
+- its mixins added fields to a target class that loaded after the mod arrived.
 
 **What to do:** this is expected. Restart Minecraft if you need that mod gone. Its block, item and entity registry entries also stay registered but unused until restart. `-Dpulse.keepStructuralMixins=false` opts into the experimental member-preserving switch-off for classes Pulse itself rebuilt; classes loaded later still stay on.
 
 ## The loading screen is stuck or times out
 
-Waiting for mod files times out after 120 seconds without progress and reports `Timed out waiting for … file(s)`. Press **Cancel** or Esc on the loading screen to stop waiting, or set `-Dpulse.transferTimeoutMs=<ms>` to change the timeout. A failed join closes the connection after at most five seconds if the server does not close it first.
+Waiting for mod files times out after 120 seconds without a complete file and reports `Timed out waiting for … file(s)`. On a slow link a single large jar can take longer than that; raise `-Dpulse.transferTimeoutMs=<ms>` or press **Cancel** / Esc on the loading screen to stop waiting. A failed join closes the connection after at most five seconds if the server does not close it first.
 
 ## I accepted a server but it asks again
 

@@ -131,9 +131,11 @@ final class JoinFlow {
     private final List<LoadItem> toLoad = new ArrayList<>();
     private final AtomicInteger received = new AtomicInteger();
     private LoadingScreen screen;
-    private ScheduledFuture<?> timeout;
+    private volatile ScheduledFuture<?> timeout;
     private long started;
     private int downloadsTotal;
+    private int processedDownloads;
+    private boolean loadStarted;
     private String pendingFailure;
     private String pendingFailureRemote;
     private boolean consentRequired;
@@ -203,9 +205,14 @@ final class JoinFlow {
         List<String> conflicts = new ArrayList<>();
         List<String> conflictIds = new ArrayList<>();
         Set<String> seenIds = new HashSet<>();
+        Set<String> seenHashes = new HashSet<>();
         for (ModEntry entry : manifest.mods()) {
             if (!seenIds.add(entry.id())) {
                 finish(false, "Manifest lists " + entry.id() + " twice", "Malformed mod manifest");
+                return;
+            }
+            if (!seenHashes.add(entry.sha256())) {
+                finish(false, "Manifest lists the same file hash for more than one mod", "Malformed mod manifest");
                 return;
             }
             LiveMod live = LiveModLoader.loadedById(entry.id());
@@ -220,7 +227,7 @@ final class JoinFlow {
             }
             ModContainer installed = FabricLoader.getInstance().getModContainer(entry.id()).orElse(null);
             if (installed != null) {
-                if (!installed.getMetadata().getVersion().getFriendlyString().equals(entry.version())) {
+                if (!versionMatches(installed.getMetadata().getVersion().getFriendlyString(), entry.version())) {
                     conflicts.add(entry.id() + " (you have " + installed.getMetadata().getVersion().getFriendlyString()
                             + ", server has " + entry.version() + ")");
                     conflictIds.add(entry.id());
@@ -313,6 +320,8 @@ final class JoinFlow {
         receivedShas.clear();
         received.set(0);
         downloadsTotal = 0;
+        processedDownloads = 0;
+        loadStarted = false;
         screen = new LoadingScreen(identity.display());
         screen.setCancelAction(this::cancelByUser);
         mc.gui.setScreen(screen);
@@ -395,14 +404,16 @@ final class JoinFlow {
         }
         PulseTransferGuard.received(file.sha256());
         waiting.remove(file.sha256());
+        if (timeout != null) timeout.cancel(false);
         int done = received.incrementAndGet();
         mc.execute(() -> {
             if (current != this || finished || cancelled) return;
+            processedDownloads++;
             toLoad.add(new LoadItem(target, entry));
             screen.line(entry.name() + " " + entry.version() + " downloaded");
             int total = Math.max(1, downloadsTotal);
             screen.stage("Downloading " + done + "/" + total, 0.05f + 0.45f * done / total);
-            if (waiting.isEmpty()) {
+            if (processedDownloads >= downloadsTotal) {
                 if (timeout != null) timeout.cancel(false);
                 loadAll();
             } else {
@@ -440,7 +451,8 @@ final class JoinFlow {
     }
 
     private void loadAll() {
-        if (current != this || finished || cancelled) return;
+        if (current != this || finished || cancelled || loadStarted) return;
+        loadStarted = true;
         try {
             List<LiveMod> off = LiveSession.unwanted(wantedIds());
             if (!off.isEmpty()) {
@@ -468,10 +480,7 @@ final class JoinFlow {
                     return;
                 }
                 LiveMod inspected = LiveModLoader.inspect(item.path());
-                boolean versionMatches = inspected.version().equals(entry.version())
-                        || (entry.version().length() >= PulsePayloads.MAX_VERSION
-                        && inspected.version().startsWith(entry.version()));
-                if (!inspected.id().equals(entry.id()) || !versionMatches) {
+                if (!inspected.id().equals(entry.id()) || !versionMatches(inspected.version(), entry.version())) {
                     finish(false, "Manifest says " + entry.id() + " " + entry.version() + " but the jar contains "
                                     + inspected.id() + " " + inspected.version(),
                             entry.id() + " does not match the jar it names");
@@ -567,6 +576,12 @@ final class JoinFlow {
                 connection.disconnect(Component.literal(PulsePayloads.truncate(reason, PulsePayloads.MAX_MESSAGE)));
             }
         }), FAILURE_DISCONNECT_GRACE_MS, TimeUnit.MILLISECONDS);
+    }
+
+    /** Manifest version strings are capped at MAX_VERSION on the wire; accept the truncated prefix of a long version. */
+    static boolean versionMatches(String actual, String manifestVersion) {
+        return actual.equals(manifestVersion)
+                || (manifestVersion.length() >= PulsePayloads.MAX_VERSION && actual.startsWith(manifestVersion));
     }
 
     private static Path cache(String sha) {
