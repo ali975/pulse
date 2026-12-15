@@ -343,6 +343,64 @@ final class LateMixinCompat {
         return replayed;
     }
 
+    /**
+     * Replays {@code @Inject(method = "<clinit>", ...)} handlers on classes that were already initialized before the
+     * mixin arrived. Only static handlers whose sole parameter is a CallbackInfo can be invoked directly; handlers
+     * that expect captured constructor/local arguments are skipped.
+     */
+    static void replayStaticInitializers(Class<?> target, List<IMixinInfo> sources) {
+        int replayed = 0;
+        for (IMixinInfo source : sources) {
+            for (MethodNode m : source.getClassNode(0).methods) {
+                if (!injectsIntoStaticInitializer(m)) continue;
+                Method handler = mergedHandler(target, m);
+                if (handler == null || !Modifier.isStatic(handler.getModifiers())) continue;
+                Class<?>[] params = handler.getParameterTypes();
+                if (params.length != 1 || params[0] != org.spongepowered.asm.mixin.injection.callback.CallbackInfo.class) {
+                    PulseLog.LOG.debug("Static initializer hook {} not replayed: unexpected parameters", m.name);
+                    continue;
+                }
+                try {
+                    handler.setAccessible(true);
+                    handler.invoke(null, new org.spongepowered.asm.mixin.injection.callback.CallbackInfo("<clinit>", false));
+                    replayed++;
+                } catch (Throwable t) {
+                    PulseLog.LOG.warn("Cannot replay static initializer hook {} on {}: {}", handler.getName(), target.getName(),
+                            LiveMixins.describe(t));
+                }
+            }
+        }
+        if (replayed > 0) {
+            PulseLog.LOG.info("Late mixin safety: replayed {} static initializer hook(s) on {}", replayed, target.getName());
+        }
+    }
+
+    private static boolean injectsIntoStaticInitializer(MethodNode m) {
+        List<AnnotationNode> all = new ArrayList<>();
+        if (m.visibleAnnotations != null) all.addAll(m.visibleAnnotations);
+        if (m.invisibleAnnotations != null) all.addAll(m.invisibleAnnotations);
+        for (AnnotationNode a : all) {
+            if (!a.desc.equals("Lorg/spongepowered/asm/mixin/injection/Inject;") || a.values == null) continue;
+            if (capturesLocals(a)) continue;
+            for (int i = 0; i < a.values.size(); i += 2) {
+                String key = String.valueOf(a.values.get(i));
+                Object value = a.values.get(i + 1);
+                if ("method".equals(key) && value instanceof List<?> names) {
+                    for (Object n : names) if (n instanceof String s && (s.equals("<clinit>") || s.startsWith("<clinit>("))) return true;
+                } else if ("target".equals(key) && value instanceof List<?> descs) {
+                    for (Object d : descs) {
+                        if (!(d instanceof AnnotationNode desc) || desc.values == null) continue;
+                        for (int j = 0; j < desc.values.size(); j += 2) {
+                            if ("value".equals(desc.values.get(j)) && desc.values.get(j + 1) instanceof String s
+                                    && (s.equals("<clinit>") || s.startsWith("<clinit>("))) return true;
+                        }
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
     private static boolean injectsIntoConstructor(MethodNode m) {
         List<AnnotationNode> all = new ArrayList<>();
         if (m.visibleAnnotations != null) all.addAll(m.visibleAnnotations);

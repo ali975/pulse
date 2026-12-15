@@ -99,7 +99,7 @@ This is a working prototype, not a claim of universal mod compatibility.
 
 - Only Minecraft 26.3 and Fabric are covered. The installer supports Windows, Linux and macOS (x64 and ARM); only Windows x64 was run in a real game.
 - Mixins that would add fields to an already loaded **enum** are not applied until restart (Lithium's and Sodium's `Direction` mixins in the test): redefining an enum with a new layout corrupts its constants.
-- Pulse initializes late-mixin static fields, and instance fields of known objects reachable from the registries and the client (blocks, items, block entity types, screens, renderers, …), including abstract mixins. Constructor hooks with primitive arguments, `@Inject(target = @Desc(...))`, captured locals and `<clinit>` injections are not replayed; other objects created before a mixin arrived can still need individual adapters.
+- Pulse initializes late-mixin static fields, and instance fields of known objects reachable from the registries and the client (blocks, items, block entity types, screens, renderers, …), including abstract mixins. Constructor hooks with primitive arguments, captured locals, `@Shadow` instance fields and `<clinit>` handlers that take more than a CallbackInfo are not replayed; `@Inject(target = @Desc(...))` selectors and simple `<clinit>` handlers are. Other objects created before a mixin arrived can still need individual adapters.
 - Very long loads can still exceed a server's configuration timeout. Mod jars are capped at 64 MiB each; a larger jar is skipped by the server with a warning.
 - Forge/NeoForge and mods without a compatible 26.3 Fabric build are not covered. Supporting Forge/NeoForge would be a separate loader backend, not a small addition.
 

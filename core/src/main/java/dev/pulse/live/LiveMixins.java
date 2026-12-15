@@ -390,6 +390,15 @@ public final class LiveMixins {
             pending = failed;
         }
         failures.values().forEach(errors::addAll);
+        if (firstLoad) {
+            // @Inject(method = "<clinit>") handlers ran (for startup classes) before the mixin was applied; the JVM
+            // never reruns <clinit> on redefinition, so replay those handlers once on the newly mixed-in targets.
+            for (ClassDefinition definition : done) {
+                String name = definition.getDefinitionClass().getName();
+                List<IMixinInfo> own = changeSources.getOrDefault(name, List.of());
+                if (!own.isEmpty()) LateMixinCompat.replayStaticInitializers(definition.getDefinitionClass(), own);
+            }
+        }
         if (catchUp) {
             LivePool pool = null;
             for (ClassDefinition definition : done) {

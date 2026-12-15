@@ -9,7 +9,7 @@ $env:JAVA_HOME='C:\Program Files\Java\jdk-25.0.4'
 .\gradlew.bat build --warning-mode all
 ```
 
-Result: **BUILD SUCCESSFUL**, no compiler or Gradle deprecation warnings. `./gradlew test` runs 29 JUnit 5 unit tests (12 installer, 17 core), all passing; `build` includes them.
+Result: **BUILD SUCCESSFUL**, no compiler or Gradle deprecation warnings. `./gradlew test` runs 30 JUnit 5 unit tests (12 installer, 18 core), all passing; `build` includes them.
 
 ## Installer
 
@@ -113,10 +113,10 @@ Problems found and fixed on the way:
 
 ### Unit tests
 
-`./gradlew test` → 29 tests, 0 failures: payload count/size/format bounds and the file-transfer guard
+`./gradlew test` → 30 tests, 0 failures: payload count/size/format bounds and the file-transfer guard
 (`PulsePayloadsTest`), trust store persistence and address normalization (`TrustStoreTest`), consent screen scroll key mapping/clamping (`ConsentScreenScrollTest`), abstract
-`$self()` mixin aliasing, reactivation catch-up and `@Shadow` static reads during alias class
-initialization (`LateMixinCompatTest`), class-tweaker target parsing
+`$self()` mixin aliasing, reactivation catch-up, `@Shadow` static reads during alias class
+initialization and `<clinit>` `@Inject` handler replay (`LateMixinCompatTest`), class-tweaker target parsing
 and enum-constant heuristics (`LiveHelpersTest`), and installer JSON, Fabric profile validation/reuse,
 TAR/ZIP traversal, component-wise symlink-chain resolution, root-directory entries, download limits/timeout, pristine launcher profile backup (including a fresh install without an existing profile) and re-install behaviour (`InstallerTest`).
 
@@ -152,6 +152,7 @@ all eight jars through the new bounded file-transfer path. `pulse.autoTrust=true
 
 - `tools/compat-scan.ps1 -Slugs iris` (2026-12-15): generated `core/run-server-scan/server.properties` with port 25567, `online-mode=false`, flat world; started a fresh world; server log recorded `Pulse manifest: 2 mods for clients [sodium, iris]`; the client exited in 30 s (previously 420 s timeout) with `Join content FAILED: Loading failed: Iris can only be loaded when Minecraft starts: MixinGpuFormat adds the constant IRIS_RGB565_UNORM to com.mojang.renderpearl.api.GpuFormat, an enum the running game already uses`; the row was recorded as `FAIL clean rejection: ...`; the earlier 36 rows in `results.json` were preserved (37 rows total).
 - `tools/compat-scan.ps1 -Slugs jade`: `jade 26.3.5+fabric` live-loaded 1 registry entry, 51 classes, 0 errors, 1902 ms live load (3094 ms total) and was recorded `OK`; the scan server stopped cleanly.
+- `tools/compat-scan.ps1 -Slugs inventory-profiles-next`: `OK` — server manifest included `fabric-language-kotlin`, `inventory-profiles-next` and `libipn`; the client live-loaded 16 mods (FLK plus its Kotlin libraries, libIPN and Inventory Profiles Next), 22 classes rebuilt, 0 errors, 1934 ms live load (3717 ms total). This is the end-to-end check of the `fabric-*` manifest fix.
 - `tools/compat-scan.ps1 -Slugs lambdynamiclights` (after the jar-dependency resolution fix): `lambdynamiclights 4.13.1+26.3` was recorded `OK`; the server manifest carried the single top-level mod and the client downloaded and live-loaded 8 mods (lambdynamiclights plus its 7 nested libraries), 37 mixins in 6 configs, 39 classes rebuilt, 7 fields caught up on the existing `Screen`, 0 errors, 2848 ms live load (4203 ms total). Nested/unknown jar dependency ids no longer abort the row.
 
 ### Rollback and same-process retry (0.2.0, synthetic mod)
@@ -197,6 +198,21 @@ The installer was also re-run into a fresh directory without a pre-existing `lau
 the first run wrote an empty `{}` `.pulse-backup`, the second run reused the runtime and Fabric
 profile and left that backup unchanged, and the profile contained `pulse-26.3`.
 
+### keepShape opt-in hop test (`-Dpulse.keepStructuralMixins=false`)
+
+A temporary client-only mod (`pulse_structtest`) adds one `@Unique` field to `Hud`. With the opt-in
+flag and the hop A (structtest, 25567) → B (three synthetic mods, 25566) → A:
+
+- first join to A: 1 mixin / 1 class rebuilt, the field was caught up on the existing `Hud` object,
+  0 errors, live load 813 ms (2116 ms total);
+- B: `pulse_structtest` deactivated (1 class rebuilt without its mixins, 0 errors) while `keepShape`
+  kept the added field declared; B's own `HudMixin` then loaded and rebuilt `Hud` again with 0 errors;
+- back on A: `pulse_structtest` reactivated (1 class rebuilt, 0 errors, 774 ms / 3467 ms total) and the
+  join completed with no exception (`core/run/overnight-keeps/report-hop2.txt`).
+
+This exercised the member-preserving switch-off path in a real client, including a second mod
+rebuilding the same class while the first mod was off.
+
 ### Follow-up self-review
 
 After the first 0.2.0 verification, an adversarial review of the diff produced 16 findings (16 confirmed
@@ -218,8 +234,9 @@ summaries in `build/overnight/`).
 ### Remaining limits for this record
 
 - All 2026-12-15 game tests ran on Windows x64.
-- `keepShape` (`-Dpulse.keepStructuralMixins=false`) was not run in-game; default behaviour keeps
-  structurally changing mods on until restart, as before.
+- `keepShape` (`-Dpulse.keepStructuralMixins=false`) was exercised with a synthetic field-adding
+  mixin on a loaded class; it has not been run against large structural mods such as Lithium or JEI
+  with that flag.
 - Nested jar-in-jar lifecycle was verified by loading nested libraries live (`balm`/`kuma_api`,
   `lambdynamiclights`/`spruceui`/…); switching a nested library off and back on across a server hop
   was not exercised in-game.

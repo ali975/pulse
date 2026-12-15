@@ -103,7 +103,7 @@ Birleşik rapor çalışma kopyasında: `build/overnight/merged_findings.md` (gi
 ## Doğrulama
 
 - `./gradlew build --warning-mode all`: BUILD SUCCESSFUL, 0 uyarı.
-- Birim testleri: 29/29 geçti (installer 12, core 17).
+- Birim testleri: 30/30 geçti (installer 12, core 18).
 - Oyun içi hop testi (A: 8 mod → A → B: 3 sentetik → A), boş önbellekle,
   `-Dpulse.autoTrust=true`: ilk join 390 mixin / 9 config, 196 sınıf, 5 kayıt, 40 tuş ataması,
   0 hata, canlı yükleme 4419 ms (toplam 6360 ms). B'de AppleSkin kapatıldı (1 listener, 8 sınıf,
@@ -147,6 +147,11 @@ Birleşik rapor çalışma kopyasında: `build/overnight/merged_findings.md` (gi
 - Installer, `launcher_profiles.json` olmayan boş bir dizinde yeniden denendi: ilk kurulum `{}`
   `.pulse-backup` yazdı, ikinci çalıştırma runtime/Fabric profilini yeniden kullandı ve yedeği
   korudu.
+- keepShape opt-in (`-Dpulse.keepStructuralMixins=false`) + sentetik alan-ekleyen Hud mixin'i ile
+  A→B→A hop testi: ilk birleşmede 1 sınıf, Hud'daki mevcut nesneye 1 alan kopyalandı (0 hata);
+  B'de structtest kapatıldı (1 sınıf, 0 hata, alan şekli korundu), B'nin kendi Hud mixin'i aynı
+  sınıfı yeniden inşa etti (0 hata); A'da structtest 774 ms'de geri açıldı (toplam 3467 ms, 0 hata),
+  çökme yok (`core/run/overnight-keeps/report-hop2.txt`).
 - Rollback + aynı süreçte tekrar bağlanma testi (`pulse_retrytest` geçici modu: Hud mixin'i +
   ilk çağrıda hata atan, ikincide geçen client entrypoint): ilk deneme 1 mixin uyguladı ve rollback
   oldu; aynı süreçte yeniden bağlanınca mixin yeniden kaydedilip hazırlandı (Mixin'in statik
@@ -156,6 +161,9 @@ Birleşik rapor çalışma kopyasında: `build/overnight/merged_findings.md` (gi
 - Compat-scan `lambdynamiclights` (script düzeltmesi sonrası): OK; sunucu manifesti tek üst düzey
   mod (`lambdynlights`) yayınladı, istemci jar'ı ve içindeki 7 nested kütüphaneyi indirip canlı
   yükledi (8 mod, 37 mixin / 6 config, 39 sınıf, mevcut Screen üzerinde 7 alan, 0 hata, 2848 ms).
+- Compat-scan `inventory-profiles-next`: OK; manifest `[fabric-language-kotlin, inventoryprofilesnext, libipn]`,
+  istemci 16 modu canlı yükledi (22 sınıf, 0 hata, 1934 ms / 3717 ms) — FLK manifest düzeltmesinin uçtan
+  uca kanıtı.
 
 ## Bağımsız öz-inceleme (03:00–03:25)
 
@@ -181,10 +189,11 @@ doğrulandı. Düzeltilenler:
   açık tuttuğunu doğru yazıyor.
 
 ## Bilinen kalan sınırlar / yapılacaklar
-- `LateMixinCompat` artık `@Inject(target=@Desc(...))` seçicilerini tanıyor ve alias `<clinit>`'i
-  çalışmadan önce `@Shadow` statik alan değerlerini hedeften kopyalıyor (birim testi var); `@Shadow`
-  örnek alanlarını okuyan mixin kurucuları, ilkel argümanlı constructor hook'ları, `locals=CAPTURE_*`
-  ve hedefe enjekte edilmiş `<clinit>` işleyici kodu hâlâ replay edilmiyor.
+- `LateMixinCompat` artık `@Inject(target=@Desc(...))` seçicilerini tanıyor, alias `<clinit>`'i
+  çalışmadan önce `@Shadow` statik alan değerlerini hedeften kopyalıyor ve yalnızca CallbackInfo alan
+  statik `<clinit>` `@Inject` işleyicilerini geç yüklenen sınıflarda replay ediyor (birim testleri var);
+  `@Shadow` örnek alanlarını okuyan mixin kurucuları, ilkel argümanlı constructor hook'ları ve
+  `locals=CAPTURE_*` hâlâ replay edilmiyor.
 - `keepShape` (opt-in) davranışı oyun içinde ayrıca doğrulanmadı; varsayılan eski güvenli davranış.
 - `EventReplay` CLIENT_STARTED'ı kaynak yeniden yüklemesi tamamlanmadan önce çağırıyor (plausible).
 - Installer'ın `javaArgs` içindeki tırnaklı `-javaagent` yolu resmî launcher'ın ayrıştırmasıyla

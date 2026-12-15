@@ -19,7 +19,7 @@ This needs enhanced class redefinition in JetBrains Runtime, with `-XX:+AllowEnh
 
 Several details matter for late loading:
 
-- JVM redefinition does not run static field initializers, so Pulse initializes late-mixin static fields itself. It also initializes instance fields of registered objects (blocks, items, block entity types, …).
+- JVM redefinition does not run static field initializers, so Pulse initializes late-mixin static fields itself and replays simple `@Inject(method = "<clinit>")` handlers (CallbackInfo-only). It also initializes instance fields of registered objects (blocks, items, block entity types, …).
 - Other objects created before a mixin arrived can still need individual adapters.
 - Mixins that would add fields to an already loaded enum are not applied until restart (Lithium's and Sodium's `Direction` mixins in the test): redefining an enum with a new layout corrupts its constants.
 

@@ -17,6 +17,9 @@ import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.tree.ClassNode;
 import org.spongepowered.asm.mixin.MixinEnvironment;
 import org.spongepowered.asm.mixin.extensibility.IMixinConfig;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
 
 /**
@@ -172,6 +175,48 @@ class LateMixinCompatTest {
         LateMixinCompat.initializeStaticFields(StaticTarget.class, before, List.of(info), errors);
         assertEquals(List.of(), errors);
         assertEquals("hello", StaticTarget.derived, "the alias <clinit> must see the target's @Shadow static value");
+    }
+
+    public static class StaticHookTarget {
+        public static int calls;
+
+        public static void handler$0$test$onStaticInit(CallbackInfo ci) {
+            calls++;
+        }
+    }
+
+    static class StaticInitMixin {
+        @Inject(method = "<clinit>", at = @At("RETURN"))
+        private static void onStaticInit(CallbackInfo ci) {
+            // raw mixin body is not used; the merged handler on the target is replayed
+        }
+    }
+
+    @Test
+    void staticInitializerInjectionIsReplayedOnAlreadyLoadedTarget() {
+        try {
+            byte[] classBytes = StaticInitMixin.class.getClassLoader()
+                    .getResourceAsStream(StaticInitMixin.class.getName().replace('.', '/') + ".class").readAllBytes();
+            ClassNode node = new ClassNode();
+            new ClassReader(classBytes).accept(node, 0);
+            IMixinInfo info = new IMixinInfo() {
+                @Override public IMixinConfig getConfig() { return null; }
+                @Override public String getName() { return StaticInitMixin.class.getName(); }
+                @Override public String getClassName() { return StaticInitMixin.class.getName(); }
+                @Override public String getClassRef() { return StaticInitMixin.class.getName().replace('.', '/'); }
+                @Override public byte[] getClassBytes() { return classBytes; }
+                @Override public boolean isDetachedSuper() { return false; }
+                @Override public ClassNode getClassNode(int pass) { return node; }
+                @Override public List<String> getTargetClasses() { return List.of(StaticHookTarget.class.getName()); }
+                @Override public int getPriority() { return 0; }
+                @Override public MixinEnvironment.Phase getPhase() { return MixinEnvironment.Phase.DEFAULT; }
+            };
+            StaticHookTarget.calls = 0;
+            LateMixinCompat.replayStaticInitializers(StaticHookTarget.class, List.of(info));
+            assertEquals(1, StaticHookTarget.calls, "the <clinit> @Inject handler must be invoked once");
+        } catch (Exception e) {
+            throw new AssertionError(e);
+        }
     }
 
     @Test
