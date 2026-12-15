@@ -102,7 +102,7 @@ Birleşik rapor çalışma kopyasında: `build/overnight/merged_findings.md` (gi
 ## Doğrulama
 
 - `./gradlew build --warning-mode all`: BUILD SUCCESSFUL, 0 uyarı.
-- Birim testleri: 24/24 geçti (installer 9, core 15).
+- Birim testleri: 25/25 geçti (installer 9, core 16).
 - Oyun içi hop testi (A: 8 mod → A → B: 3 sentetik → A), boş önbellekle,
   `-Dpulse.autoTrust=true`: ilk join 390 mixin / 9 config, 196 sınıf, 5 kayıt, 40 tuş ataması,
   0 hata, canlı yükleme 4419 ms (toplam 6360 ms). B'de AppleSkin kapatıldı (1 listener, 8 sınıf,

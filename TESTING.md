@@ -9,7 +9,7 @@ $env:JAVA_HOME='C:\Program Files\Java\jdk-25.0.4'
 .\gradlew.bat build --warning-mode all
 ```
 
-Result: **BUILD SUCCESSFUL**, no compiler or Gradle deprecation warnings. `./gradlew test` runs 24 JUnit 5 unit tests (9 installer, 15 core), all passing; `build` includes them.
+Result: **BUILD SUCCESSFUL**, no compiler or Gradle deprecation warnings. `./gradlew test` runs 25 JUnit 5 unit tests (9 installer, 16 core), all passing; `build` includes them.
 
 ## Installer
 
@@ -113,8 +113,8 @@ Problems found and fixed on the way:
 
 ### Unit tests
 
-`./gradlew test` → 24 tests, 0 failures: payload count/size/format bounds and the file-transfer guard
-(`PulsePayloadsTest`), trust store persistence and address normalization (`TrustStoreTest`), abstract
+`./gradlew test` → 25 tests, 0 failures: payload count/size/format bounds and the file-transfer guard
+(`PulsePayloadsTest`), trust store persistence and address normalization (`TrustStoreTest`), consent screen scroll key mapping/clamping (`ConsentScreenScrollTest`), abstract
 `$self()` mixin aliasing, reactivation catch-up and `@Shadow` static reads during alias class
 initialization (`LateMixinCompatTest`), class-tweaker target parsing
 and enum-constant heuristics (`LiveHelpersTest`), and installer JSON, Fabric profile validation/reuse,

@@ -161,6 +161,10 @@ final class JoinFlow {
     }
 
     static void onManifest(PulsePayloads.Manifest manifest, ServerIdentity identity) {
+        if (identity.connection() != null && !identity.connection().isConnected()) {
+            PulseLog.LOG.info("Ignoring a manifest from a connection that is already closed");
+            return;
+        }
         if (sawManifest) {
             PulseLog.LOG.warn("Ignoring a duplicate manifest from {}", identity.display());
             return;
@@ -464,7 +468,10 @@ final class JoinFlow {
                     return;
                 }
                 LiveMod inspected = LiveModLoader.inspect(item.path());
-                if (!inspected.id().equals(entry.id()) || !inspected.version().equals(entry.version())) {
+                boolean versionMatches = inspected.version().equals(entry.version())
+                        || (entry.version().length() >= PulsePayloads.MAX_VERSION
+                        && inspected.version().startsWith(entry.version()));
+                if (!inspected.id().equals(entry.id()) || !versionMatches) {
                     finish(false, "Manifest says " + entry.id() + " " + entry.version() + " but the jar contains "
                                     + inspected.id() + " " + inspected.version(),
                             entry.id() + " does not match the jar it names");

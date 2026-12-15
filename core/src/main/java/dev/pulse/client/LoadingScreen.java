@@ -74,8 +74,8 @@ public final class LoadingScreen extends Screen {
         super.extractRenderState(g, mouseX, mouseY, a);
         int cx = width / 2;
         int y = height / 2 - 50;
-        g.centeredText(font, "Joining " + server, cx, y, 0xFFFFFFFF);
-        g.centeredText(font, stage, cx, y + 16, 0xFFB8C4CF);
+        g.centeredText(font, fit("Joining " + server), cx, y, 0xFFFFFFFF);
+        g.centeredText(font, fit(stage), cx, y + 16, 0xFFB8C4CF);
 
         int barW = Math.min(300, width - 40);
         int x0 = cx - barW / 2;
@@ -86,12 +86,17 @@ public final class LoadingScreen extends Screen {
         int ly = by + 18;
         synchronized (lines) {
             for (String line : lines) {
-                g.centeredText(font, line, cx, ly, 0xFF7F8C97);
+                g.centeredText(font, fit(line), cx, ly, 0xFF7F8C97);
                 ly += 11;
             }
         }
         if (cancelAction != null) {
-            g.centeredText(font, "Esc or Cancel stops waiting", cx, height - 50, 0xFF7F8C97);
+            g.centeredText(font, fit("Esc or Cancel stops waiting"), cx, height - 50, 0xFF7F8C97);
         }
+    }
+
+    private String fit(String text) {
+        if (font.width(text) <= width - 40) return text;
+        return font.plainSubstrByWidth(text, width - 48) + "…";
     }
 }

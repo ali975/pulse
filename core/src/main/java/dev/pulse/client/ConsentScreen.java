@@ -49,9 +49,22 @@ public final class ConsentScreen extends Screen {
     }
 
     private void scrollBy(int delta) {
-        int max = Math.max(0, mods.size() - rowsVisible());
-        scroll = Math.max(0, Math.min(max, scroll + delta));
+        scroll = clampScroll(scroll + delta, mods.size(), rowsVisible());
     }
+
+    static int clampScroll(int scroll, int modCount, int rows) {
+        int max = Math.max(0, modCount - rows);
+        return Math.max(0, Math.min(max, scroll));
+    }
+
+    /** SDL scancode (KeyEvent.input(), InputConstants.KEY_*) to a page scroll delta, or NOT_A_SCROLL_KEY. */
+    static int scrollDeltaForKey(int key, int page) {
+        if (key == InputConstants.KEY_PAGEDOWN || key == InputConstants.KEY_DOWN) return page;
+        if (key == InputConstants.KEY_PAGEUP || key == InputConstants.KEY_UP) return -page;
+        return NOT_A_SCROLL_KEY;
+    }
+
+    static final int NOT_A_SCROLL_KEY = Integer.MIN_VALUE;
 
     @Override
     public boolean mouseScrolled(double x, double y, double scrollX, double scrollY) {
@@ -67,12 +80,9 @@ public final class ConsentScreen extends Screen {
         // KeyEvent.input() is the SDL scancode, which matches InputConstants.KEY_* constants.
         int key = event.input();
         int page = Math.max(1, rowsVisible() - 1);
-        if (key == InputConstants.KEY_PAGEDOWN || key == InputConstants.KEY_DOWN) {
-            scrollBy(page);
-            return true;
-        }
-        if (key == InputConstants.KEY_PAGEUP || key == InputConstants.KEY_UP) {
-            scrollBy(-page);
+        int delta = scrollDeltaForKey(key, page);
+        if (delta != NOT_A_SCROLL_KEY) {
+            scrollBy(delta);
             return true;
         }
         if (key == InputConstants.KEY_HOME) {
@@ -107,8 +117,8 @@ public final class ConsentScreen extends Screen {
         int cx = width / 2;
         g.centeredText(font, fit(server + " wants to load " + mods.size() + " mod" + (mods.size() == 1 ? "" : "s")),
                 cx, 18, 0xFFFFFFFF);
-        g.centeredText(font, "Mods are programs with your permissions: only continue if you trust this server.", cx, 34, 0xFFE0B060);
-        g.centeredText(font, "Each file is verified against its SHA-256 and then loaded into your running game.", cx, 45, 0xFFE0B060);
+        g.centeredText(font, fit("Mods are programs with your permissions: only continue if you trust this server."), cx, 34, 0xFFE0B060);
+        g.centeredText(font, fit("Each file is verified against its SHA-256 and then loaded into your running game."), cx, 45, 0xFFE0B060);
         int rows = rowsVisible();
         int max = Math.max(0, mods.size() - rows);
         if (scroll > max) scroll = max;
