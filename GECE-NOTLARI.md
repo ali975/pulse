@@ -107,8 +107,8 @@ Birleşik rapor çalışma kopyasında: `build/overnight/merged_findings.md` (gi
   metotları; 1095 sınıf yeniden tanımlandı). İki kez yerel yükleme ve tarama ile tekrarlandı; Pulse mixin
   hatası değil, çalışma zamanı sınırı olarak belgelendi.
 - **Tarama sonuçları:** `sodium-extra`, `ferrite-core`, `c2me-fabric`, `xaeros-minimap`,
-  `xaeros-world-map` artık **OK**; `iris` önceden temiz ret; `entity-model-features` yukarıdaki VM
-  sınırı nedeniyle FAIL.
+  `xaeros-world-map`, `zoomify` (24 mod, 12 sınıf, 1875 / 3219 ms) artık **OK**; `iris` önceden temiz
+  ret; `entity-model-features` yukarıdaki VM sınırı nedeniyle FAIL (36 OK / 2 FAIL).
 
 ### Installer / yapı / test
 - Sürüm `0.2.0`; Minecraft/loader/installer sürümleri `gradle.properties` → `pulse-installer.properties`
@@ -222,14 +222,17 @@ doğrulandı. Düzeltilenler:
   açık tuttuğunu doğru yazıyor.
 
 ## Bilinen kalan sınırlar / yapılacaklar
-- `LateMixinCompat` artık `@Inject(target=@Desc(...))` seçicilerini tanıyor, alias `<clinit>`'i
-  çalışmadan önce `@Shadow` statik alan değerlerini hedeften kopyalıyor ve yalnızca CallbackInfo alan
-  statik `<clinit>` `@Inject` işleyicilerini geç yüklenen sınıflarda replay ediyor (birim testleri var);
-  `@Shadow` örnek alanlarını okuyan mixin kurucuları, ilkel argümanlı constructor hook'ları ve
-  `locals=CAPTURE_*` hâlâ replay edilmiyor.
-- `keepShape` (opt-in) davranışı oyun içinde ayrıca doğrulanmadı; varsayılan eski güvenli davranış.
-- `EventReplay` CLIENT_STARTED'ı kaynak yeniden yüklemesi tamamlanmadan önce çağırıyor (plausible).
+- `LateMixinCompat` `@Inject(target=@Desc(...))` seçicilerini, `@Shadow` statik/örnek alanlarını
+  (örnek alanlar `LateAccess` yansıma köprüsüyle; primitive kutulama dahil), record static alan
+  geri dönüşünü, mixin inner class alias'larını ve yalnızca CallbackInfo alan statik `<clinit>`
+  `@Inject` işleyicilerinin replay'ini destekliyor (birim testleri var); ilkel argümanlı constructor
+  hook'ları ve `locals=CAPTURE_*` hâlâ replay edilmiyor.
+- `keepShape` opt-in (`-Dpulse.keepStructuralMixins=false`) oyun içi A→B→A hop testiyle doğrulandı;
+  varsayılan eski güvenli davranış.
+- `EventReplay` yaşam döngüsü dinleyicileri artık geç kaynak yeniden yüklemesi tamamlandıktan sonra replay ediliyor (normal başlangıçla aynı sıra).
 - Installer'ın `javaArgs` içindeki tırnaklı `-javaagent` yolu resmî launcher'ın ayrıştırmasıyla
   test edilmedi (özellikle macOS boşluklu yol).
 - Forge/NeoForge yok; yalnızca MC 26.3 + Fabric.
-- Compat re-scan (15 mod) tamamlanmadı; xaero world map, c2me, EMF hâlâ açık.
+- Compat taraması: 38 satır (36 OK, `iris` temiz ret, `entity-model-features` JBR C2 VM hatası; `zoomify` OK);
+  Xaero minimap/world map, c2me, sodium-extra, ferrite-core düzeltildi; EMF için JBR 25.0.4
+  b508.27 `ciMethod.cpp:749` çökmesi bir VM sınırı (daha yeni JBR ile denenmeli).

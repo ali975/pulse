@@ -99,11 +99,14 @@ final class ClientRefresh {
         clearFadingLoadingOverlay(mc);
         CompletableFuture<Void> reload = mc.reloadResourcePacks();
         List<String> lifecycleErrors = new ArrayList<>();
-        EventReplay.replayLatest(lifecycleErrors);
-        if (!lifecycleErrors.isEmpty()) {
-            return CompletableFuture.failedFuture(new IllegalStateException(String.join("\n", lifecycleErrors)));
-        }
-        return reload;
+        // CLIENT_STARTED originally fires after the initial resource reload; replay late listeners at the same point,
+        // after this reload has rebuilt models, textures, sounds and languages for the newly loaded mods.
+        return reload.thenRun(() -> {
+            EventReplay.replayLatest(lifecycleErrors);
+            if (!lifecycleErrors.isEmpty()) {
+                throw new IllegalStateException(String.join("\n", lifecycleErrors));
+            }
+        });
     }
 
 
