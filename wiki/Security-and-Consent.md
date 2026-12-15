@@ -17,16 +17,17 @@ The client shows every mod the server wants to load, as a scrollable list with i
 
 ## trust.json
 
-Pulse remembers the SHA-256 hashes you accepted for each server **address and port** (normalized from the server entry or the connection; never the MOTD) in `.pulse/trust.json`. Entries are written only after the mods loaded successfully, so a failed or rejected server cannot poison the trust file.
+Pulse remembers the SHA-256 hashes you accepted for each server **address and port** (normalized from the server entry or the connection; never the MOTD) in `.pulse/trust.json`. Entries are written only after the mods loaded successfully, so a failed or rejected server cannot poison the trust file; the write uses a temporary file followed by an atomic move.
 
 This file is a record of your decisions. It is not a safety rating for a mod, and it does not make a server trustworthy.
 
 ## What Pulse verifies
 
-- The server manifest lists the mods and their SHA-256 hashes; malformed ids, hashes, sizes and absurd entry counts are rejected while decoding.
+- The server manifest lists the mods and their SHA-256 hashes; malformed ids, hashes, sizes and absurd entry counts are rejected while decoding. Duplicate mod ids or duplicate hashes, duplicate manifests and manifests arriving on a closed connection are rejected or ignored.
 - Every downloaded jar is checked against the hash in the manifest before it is cached, and again before it is loaded.
 - The jar's own `fabric.mod.json` id and version must match the manifest entry that was shown on the consent screen; otherwise the load is refused.
-- File payloads are only decoded for files the client requested, up to the declared size, and never before consent (Fabric's payload decode predicate).
+- File payloads are only decoded for files the client requested, up to the declared size, and never before consent (Fabric's payload decode predicate). Files are capped at 64 MiB. Waiting for a file fails cleanly after 120 s without a complete file (`-Dpulse.transferTimeoutMs`) and can be cancelled with Esc or the Cancel button; a failed join closes the connection after at most five seconds.
+- Server requests are validated and deduplicated, each file is sent at most once per connection, and the server reads files off the Netty event loop. LAN-published integrated servers are handled like normal servers.
 - Data sent to the server does not include local mod versions or filesystem paths in error messages.
 - Accepted hashes are stored per server address in `.pulse/trust.json`.
 
@@ -40,7 +41,7 @@ It must never be used for real play. A real session should always make the trust
 
 ## Installer integrity
 
-The installer downloads the pinned JetBrains Runtime and checks its SHA-512 before use. A corrupt archive is rejected before any live game file is replaced or a launcher profile is written. Archive extraction refuses paths and symbolic-link chains that escape the extraction root and caps entry counts and expanded sizes. The Fabric Meta profile is validated (expected id/game/main class, allowed library hosts, checksums, no unexpected fields or dangerous JVM arguments such as `-javaagent`) before it is installed. This is separate from the per-mod SHA-256 checks.
+The installer downloads the pinned JetBrains Runtime (with a watchdog and a 512 MiB cap) and checks its SHA-512 before use. A corrupt archive is rejected before any live game file is replaced or a launcher profile is written, even when a runtime is already installed. Archive extraction refuses paths, symlink chains and hardlinks that escape the extraction root (checked component by component), defers link creation until after extraction, and caps entry counts and expanded sizes. The Fabric Meta profile is validated (expected id/game/main class, allowed library hosts, checksums, no unexpected fields or dangerous JVM arguments such as `-javaagent`) before it is installed, and reused on re-runs only after validation. This is separate from the per-mod SHA-256 checks.
 
 ## Reporting a security problem
 

@@ -167,7 +167,61 @@ all eight jars through the new bounded file-transfer path. `pulse.autoTrust=true
 - **Xaero's World Map:** quick-play starts while the initial `LoadingOverlay` is fading out; `ClientRefresh.clearFadingLoadingOverlay` removes a fading overlay (`fadeOutStart != -1`, reload already complete) before calling `reloadResourcePacks`, so the late mod's own resource pack is reloaded before its first client tick looks for `assets/xaeroworldmap/vanilla_states.dat`. Scan **OK** (2 mods, 4 registry entries, 22 classes rebuilt, 2311 ms live load, 3484 ms total).
 - **Event replay ordering:** `ClientRefresh.afterLoad` now replays lifecycle listeners (including `CLIENT_STARTED`) only after the late resource reload completes, matching normal startup; the flags/scan rows were re-verified after this change.
 - **Zoomify:** `tools/compat-scan.ps1 -Slugs zoomify` → **OK** (zoomify 2.17.2+mc26.3 with Fabric Language Kotlin and YACL: 24 live mods, 12 classes rebuilt, 1875 ms live load, 3219 ms total; dependency warning for `1vrSzlao` is non-fatal).
+- The complete 38-row scan table is below; `CHANGELOG.md` records the full 0.2.0 change list, and `wiki/Compatibility.md` mirrors these results for users.
 - **Entity Model Features / Entity Texture Features (known VM limit):** live load applies 104 mixins in 2 configs and rebuilds 95 loaded classes with 0 Pulse errors, but JBR 25.0.4 b508.27 then aborts in C2: `Internal Error (ciMethod.cpp:749) guarantee(CURRENT_THREAD_ENV->jvmti_state_changed()) failed: old method not detected` (JBR enhanced redefinition marks indirectly affected subclasses' methods old; a later C2 compilation resolves one of them). Reproduced twice with localLoad and the compat scan, including with `-Xlog:redefine+class*=info` (1095 classes redefined via subclass propagation). Not a Pulse mixin failure; tracked as a runtime limitation.
+
+### GitHub Actions CI (public repository)
+
+The first public push of 0.2.0 ran `.github/workflows/ci.yml` on GitHub Actions run
+`49480748675`: the `build` job (Ubuntu, Temurin JDK 25, `./gradlew build --warning-mode all
+--no-daemon`, jar artifact upload) and all four `installer` jobs (`ubuntu-latest`,
+`ubuntu-24.04-arm`, `macos-latest`, `windows-latest`, installing the released installer jar
+into an isolated Minecraft directory and re-running it) completed successfully.
+
+### Full compatibility scan results (2026-12-15, 38 rows)
+
+Environment: Minecraft 26.3, Fabric Loader 0.20.1, Fabric API 0.169.0+26.3, JBR 25.0.4 b508.27, Windows x64. Each row came from `tools/compat-scan.ps1` (dedicated server with the mod and required dependencies; Pulse dev client connecting, live-loading, taking a screenshot and quitting). Result summary: **36 OK, 2 FAIL** (`iris` is an intentional clean rejection; `entity-model-features` hits the JBR C2 bug described above).
+
+| Mod slug | Mods and versions | Result | Live load / detail |
+|---|---|---|---|
+| `entityculling` | entityculling 1.12.3 | **OK** | ok: 3 mods, 0 registry entries, 17 classes rebuilt, load 1158 ms, total 2767 ms |
+| `cloth-config` | cloth-config 26.3.172+fabric | **OK** | ok: 2 mods, 0 registry entries, 2 classes rebuilt, load 383 ms, total 2000 ms |
+| `yacl` | yacl 3.9.12+26.3-fabric | **OK** | ok: 9 mods, 0 registry entries, 7 classes rebuilt, load 673 ms, total 2099 ms |
+| `entitytexturefeatures` | entitytexturefeatures 7.2.9-fabric-26.3 | **OK** | ok: 1 mods, 0 registry entries, 49 classes rebuilt, load 857 ms, total 2075 ms |
+| `not-enough-animations` | not-enough-animations 1.12.8 | **OK** | ok: 3 mods, 0 registry entries, 19 classes rebuilt, load 1139 ms, total 2655 ms |
+| `reeses-sodium-options` | reeses-sodium-options mc26.3-2.2.9+fabric; sodium mc26.3-0.9.4-fabric | **OK** | ok: 2 mods, 0 registry entries, 72 classes rebuilt, load 2198 ms, total 4299 ms |
+| `3dskinlayers` | 3dskinlayers 1.12.0 | **OK** | ok: 3 mods, 0 registry entries, 18 classes rebuilt, load 1166 ms, total 2976 ms |
+| `continuity` | continuity 3.0.1+26.3 | **OK** | ok: 1 mods, 0 registry entries, 8 classes rebuilt, load 695 ms, total 1951 ms |
+| `geckolib` | geckolib 5.5.7 | **OK** | ok: 1 mods, 1 registry entries, 31 classes rebuilt, load 848 ms, total 2156 ms |
+| `simple-voice-chat` | simple-voice-chat fabric-2.6.28+26.3 | **OK** | ok: 2 mods, 0 registry entries, 8 classes rebuilt, load 1576 ms, total 3186 ms |
+| `dynamic-fps` | dynamic-fps 3.11.11 | **OK** | ok: 3 mods, 0 registry entries, 12 classes rebuilt, load 725 ms, total 2004 ms |
+| `collective` | collective 26.3.0-8.97-fabric+forge+neo | **OK** | ok: 1 mods, 0 registry entries, 66 classes rebuilt, load 1350 ms, total 2578 ms |
+| `mouse-tweaks` | mouse-tweaks 26.3-2.31-fabric | **OK** | ok: 1 mods, 0 registry entries, 1 classes rebuilt, load 273 ms, total 2225 ms |
+| `balm` | balm 26.3.0.4+fabric-26.3 | **OK** | ok: 2 mods, 0 registry entries, 35 classes rebuilt, load 1331 ms, total 2580 ms |
+| `no-chat-reports` | no-chat-reports Fabric-MC26.3-v2.21.3 | **OK** | ok: 1 mods, 0 registry entries, 25 classes rebuilt, load 701 ms, total 2166 ms |
+| `sound-physics-remastered` | sound-physics-remastered fabric-1.5.5+26.3 | **OK** | ok: 1 mods, 0 registry entries, 9 classes rebuilt, load 681 ms, total 2024 ms |
+| `chat-heads` | chat-heads 1.3.3 | **OK** | ok: 1 mods, 0 registry entries, 10 classes rebuilt, load 415 ms, total 2177 ms |
+| `krypton` | krypton 0.3.2 | **OK** | ok: 2 mods, 0 registry entries, 5 classes rebuilt, load 387 ms, total 2640 ms |
+| `clumps` | clumps 26.3.2 | **OK** | ok: 1 mods, 0 registry entries, 1 classes rebuilt, load 360 ms, total 2244 ms |
+| `controlling` | controlling 26.3.4; searchables 1.0.3 | **OK** | ok: 2 mods, 0 registry entries, 4 classes rebuilt, load 405 ms, total 1908 ms |
+| `shulkerboxtooltip` | shulkerboxtooltip 5.4.3+26.3-fabric | **OK** | ok: 1 mods, 0 registry entries, 7 classes rebuilt, load 637 ms, total 2169 ms |
+| `moreculling` | moreculling 1.9.2; cloth-config 26.3.172+fabric | **OK** | ok: 4 mods, 0 registry entries, 55 classes rebuilt, load 1442 ms, total 2834 ms |
+| `terrablender` | terrablender 26.3.0.0.9 | **OK** | ok: 3 mods, 1 registry entries, 10 classes rebuilt, load 696 ms, total 2299 ms |
+| `iris` | iris 1.12.3+26.3-fabric; sodium mc26.3-0.9.4-fabric | **FAIL** | clean rejection: Iris can only be loaded when Minecraft starts (StartupOnly: GpuFormat enum constant) |
+| `lambdynamiclights` | lambdynamiclights 4.13.1+26.3 | **OK** | ok: 8 mods, 0 registry entries, 39 classes rebuilt, load 2848 ms, total 4203 ms |
+| `inventory-profiles-next` | inventory-profiles-next fabric-26.3-2.3.9; fabric-language-kotlin 1.14.4+kotlin.2.5.0; libipn fabric-26.3-6.10.0 | **OK** | ok: 16 mods, 0 registry entries, 22 classes rebuilt, load 1934 ms, total 3717 ms |
+| `presence-footsteps` | presence-footsteps 1.15.0+26.3; kirin 1.22.2+26.3 | **OK** | ok: 2 mods, 0 registry entries, 17 classes rebuilt, load 1769 ms, total 3274 ms |
+| `architectury-api` | architectury-api 22.1.7+fabric | **OK** | ok: 1 mods, 0 registry entries, 157 classes rebuilt, load 2208 ms, total 3387 ms |
+| `badoptimizations` | badoptimizations 3.0.2 | **OK** | ok: 1 mods, 0 registry entries, 16 classes rebuilt, load 1010 ms, total 2392 ms |
+| `immediatelyfast` | immediatelyfast 1.17.2+26.3-fabric | **OK** | ok: 1 mods, 0 registry entries, 19 classes rebuilt, load 805 ms, total 2035 ms |
+| `sodium-extra` | sodium-extra mc26.3-0.9.7+fabric; sodium mc26.3-0.9.4-fabric | **OK** | ok: 3 mods, 0 registry entries, 95 classes rebuilt, load 2704 ms, total 4007 ms |
+| `ferrite-core` | ferrite-core 9.0.0-fabric | **OK** | ok: 1 mods, 0 registry entries, 11 classes rebuilt, load 1062 ms, total 2312 ms |
+| `c2me-fabric` | c2me-fabric 0.4.2-alpha.0.126+26.3 | **OK** | ok: 29 mods, 0 registry entries, 95 classes rebuilt, load 3080 ms, total 4439 ms |
+| `xaeros-minimap` | xaeros-minimap fabric-26.3-26.6.3 | **OK** | ok: 2 mods, 8 registry entries, 28 classes rebuilt, load 2477 ms, total 4401 ms |
+| `entity-model-features` | entity-model-features 3.3.16-fabric-26.3; entitytexturefeatures 7.2.9-fabric-26.3 | **FAIL** | JBR 25.0.4 C2 compiler crash (ciMethod.cpp:749, old method not detected) after 95 classes rebuilt / 1095 classes redefined; 0 Pulse mixin errors |
+| `xaeros-world-map` | xaeros-world-map fabric-26.3-1.47.3 | **OK** | ok: 2 mods, 4 registry entries, 22 classes rebuilt, load 2311 ms, total 3484 ms |
+| `zoomify` | zoomify 2.17.2+mc26.3; fabric-language-kotlin 1.14.4+kotlin.2.5.0; yacl 3.9.12+26.3-fabric | **OK** | ok: 24 mods, 0 registry entries, 12 classes rebuilt, load 1875 ms, total 3219 ms |
+| `jade` | jade 26.3.5+fabric | **OK** | ok: 1 mods, 1 registry entries, 51 classes rebuilt, load 1450 ms, total 2624 ms |
 
 ### Rollback and same-process retry (0.2.0, synthetic mod)
 

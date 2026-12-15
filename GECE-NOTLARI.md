@@ -1,8 +1,10 @@
 # Pulse 0.2.0 — gece çalışma notları (2026-12-15)
 
-Bu dosya gece boyunca yapılan işin özeti ve kalan işlerin listesidir.
-Çalışma dalı: `overnight/pulse-0.2.0` (öntanımlı `main` değil). Herkese açık `origin` deposuna
-dokunulmadı. Özel yedek: `https://github.com/ali975/pulse-backup` (`backup` remote'u, özel repo);
+Bu dosya gece boyunca yapılan işin özeti ve kalan işlerin listesidir. Kullanıcıya yönelik tam
+değişiklik listesi `CHANGELOG.md` dosyasındadır.
+Yayın: 2026-12-15'te çalışma dalı `main`'e fast-forward ile alınıp herkese açık `origin` deposuna
+(`ali975/pulse`) push edildi; `v0.2.0` tag'i ve GitHub Pre-release yayınlandı. Geliştirme dalı:
+`overnight/pulse-0.2.0`. Özel yedek: `https://github.com/ali975/pulse-backup` (`backup` remote'u, özel repo).
 Yedekleme döngüsü düşük bellek nedeniyle sistem tarafından durduruldu; değişiklikler elle commit + push
 ediliyor (her doğrulama turundan sonra `backup` remote'una push).
 

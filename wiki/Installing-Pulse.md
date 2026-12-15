@@ -8,12 +8,12 @@ Pulse is installed into an isolated game directory and added to the official Min
 - The installer supports `windows-x64`, `windows-aarch64`, `linux-x64`, `linux-aarch64`, `osx-x64` and `osx-aarch64`, and picks the matching JetBrains Runtime automatically. Only Windows x64 was run in a real game; the Linux and macOS runtimes were extracted and verified, but the game was not run there.
 - Java 17 or newer to run the installer. Building Pulse itself needs Java 25.
 - Network access to download the pinned JetBrains Runtime and the Fabric profile on first install. A local runtime archive (the platform's `.zip` or `.tar.gz`) can replace the runtime download; re-running an installed setup reuses the runtime and a valid Fabric profile without network access.
-- The installer jar. It is built from source; see [Building from Source](Building-from-Source). The artifact is `installer/build/libs/pulse-installer-0.2.0.jar`.
+- The installer jar: download `pulse-installer-0.2.0.jar` from [GitHub Releases](https://github.com/ali975/pulse/releases/tag/v0.2.0), or build it from source with [Building from Source](Building-from-Source). The local build artifact is `installer/build/libs/pulse-installer-0.2.0.jar`.
 
 ## Run the installer with the GUI
 
 ```powershell
-java -jar installer\build\libs\pulse-installer-0.2.0.jar
+java -jar pulse-installer-0.2.0.jar
 ```
 
 The installer:
@@ -39,7 +39,7 @@ The first launch starts Minecraft with the Pulse profile. Server mods arrive lat
 For an unattended or isolated installation:
 
 ```powershell
-java -jar installer\build\libs\pulse-installer-0.2.0.jar --cli --minecraft-dir C:\path\to\test-minecraft
+java -jar pulse-installer-0.2.0.jar --cli --minecraft-dir C:\path\to\test-minecraft
 ```
 
 | Option | What it does |

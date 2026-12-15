@@ -42,4 +42,4 @@ Security problems should not be posted publicly. Follow `SECURITY.md`.
 
 ## Pull requests
 
-Describe what changed, why, and how you tested it. Mention any new limit or untested case rather than presenting it as covered.
+Describe what changed, why, and how you tested it. Mention any new limit or untested case rather than presenting it as covered. For user-visible changes, add an entry to `CHANGELOG.md` and update the relevant files (`README.md`, `TESTING.md`, `wiki/`).

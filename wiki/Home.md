@@ -43,6 +43,7 @@ Under the hood, the installed profile is based on Fabric Loader 0.20.1's officia
 - [Troubleshooting](Troubleshooting)
 - [Building from Source](Building-from-Source)
 - [FAQ](FAQ)
+- [Changelog](https://github.com/ali975/pulse/blob/main/CHANGELOG.md)
 - [Ana Sayfa (Türkçe)](Ana-Sayfa-TR)
 
 `README.md` and `TESTING.md` in the repository are the source of truth for these pages. If a page and those files disagree, the files win.

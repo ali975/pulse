@@ -19,11 +19,13 @@ This needs enhanced class redefinition in JetBrains Runtime, with `-XX:+AllowEnh
 
 Several details matter for late loading:
 
-- JVM redefinition does not run static field initializers, so Pulse initializes late-mixin static fields itself and replays simple `@Inject(method = "<clinit>")` handlers (CallbackInfo-only). It also initializes instance fields of registered objects (blocks, items, block entity types, …).
-- Other objects created before a mixin arrived can still need individual adapters.
-- Mixins that would add fields to an already loaded enum are not applied until restart (Lithium's and Sodium's `Direction` mixins in the test): redefining an enum with a new layout corrupts its constants.
+- JVM redefinition does not run static field initializers, so Pulse initializes late-mixin static fields itself, including mixin inner/anonymous classes used by static initializers and record targets, and replays simple `@Inject(method = "<clinit>")` handlers (CallbackInfo-only). `@Inject(target = @Desc(...))` selectors are recognized. It also initializes instance fields of objects reachable from registries and the client; `@Shadow` static and instance fields are supported (instance fields through a reflection bridge, including primitives).
+- Abstract mixins are made concrete with generated stubs and `$self()` calls return the real existing target. Constructor hooks replay on existing objects; hooks with primitive arguments or captured locals are not replayed. A few mods need small adapters for state created before their mixin arrived: FerriteCore fast maps, Sodium Extra/Sodium animation links, and Fabric API's picture-in-picture registry for late mods (Xaero's Minimap).
+- Late loads take Mixin's transformer lock before its processor lock. This prevents a deadlock when a mod's config plugin starts worker threads while Pulse registers its mixins (seen with c2me).
+- Mixins that would add fields to an already loaded enum are not applied until restart (Lithium's and Sodium's `Direction` mixins in the test): redefining an enum with a new layout corrupts its constants. Startup-only mods such as Iris are rejected before load with a clear message.
+- After a live load, a client resource reload refreshes models, textures, sounds and languages. A finished but still fading startup `LoadingOverlay` (for example under quick-play) is cleared first so Minecraft does not defer that reload; the reloaded mod packs then include the late mods' own assets (needed by Xaero's World Map). Lifecycle events such as `CLIENT_STARTED` are replayed after the reload completes.
 
-Numbers from the test record: on 2026-12-09, Lithium rebuilt 109 loaded classes, Sodium rebuilt 174, and the eight-mod join rebuilt 191. On 2026-12-11, all rebuilt classes were redefined in one batch; the eight-mod first join rebuilt 196 classes, with a live load of 2.965 s (4.236 s total). See [Compatibility](Compatibility).
+Numbers from the test record: on 2026-12-09, Lithium rebuilt 109 loaded classes, Sodium rebuilt 174, and the eight-mod join rebuilt 191. On 2026-12-11, all rebuilt classes were redefined in one batch; the eight-mod first join rebuilt 196 classes, with a live load of 2.965 s (4.236 s total). The 0.2.0 re-run on 2026-12-15 rebuilt the same 196 classes in 4.419 s (6.360 s total), and the compatibility scan verified 36 of 38 mods OK. See [Compatibility](Compatibility) and `TESTING.md` for the full records.
 
 ## Live registries
 
@@ -33,9 +35,9 @@ Registry entries are not removed when a server's mods are switched off; they sta
 
 ## Lifecycle event replay
 
-A mod that arrives late has missed Fabric lifecycle events. Pulse replays the relevant events so the mod can initialize against the running game.
+A mod that arrives late has missed Fabric lifecycle events. Pulse replays the relevant events so the mod can initialize against the running game. The replay runs after the late resource reload completes, matching the order of a normal startup.
 
-In the 2026-12-09 eight-mod test, this included JEI's constructor-time resource-listener event and `CLIENT_STARTED`. JEI then logged `Starting JEI`, its ingredient/category/recipe registration and `Starting JEI GUI`, and its inventory overlay was visible.
+In the 2026-12-09 eight-mod test, this included JEI's constructor-time resource-listener event and `CLIENT_STARTED`. JEI then logged `Starting JEI`, its ingredient/category/recipe registration and `Starting JEI GUI`, and its inventory overlay was visible. The same client refresh also restores late key mappings, resets creative-tab parameters, and initializes Sodium's late world renderer, block colours, projection and fog state on the existing client objects.
 
 ## Moving between servers
 

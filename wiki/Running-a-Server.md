@@ -8,7 +8,7 @@ Install on the Minecraft 26.3 server:
 
 - Fabric Loader 0.20.1;
 - Fabric API 0.169.0+26.3;
-- `pulse-core-0.2.0.jar`.
+- `pulse-core-0.2.0.jar` (download it from [GitHub Releases](https://github.com/ali975/pulse/releases/tag/v0.2.0) or build it from source).
 
 Put the server's ordinary Fabric mods in `mods/` as usual. Pulse publishes their hashes and streams missing jars during configuration, before Fabric registry synchronization.
 

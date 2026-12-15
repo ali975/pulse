@@ -49,6 +49,10 @@ The verified reports contain zero load errors despite these lines. Only investig
 
 This line is expected. Mixins that would add fields to an already loaded enum are not applied until restart (Lithium's and Sodium's `Direction` mixins in the test), because redefining an enum with a new layout corrupts its constants. Those mixins apply after a restart.
 
+## The game crashes with `ciMethod.cpp` / "old method not detected"
+
+This is a JetBrains Runtime 25.0.4 C2 compiler bug that can be triggered after Pulse's enhanced class redefinition, most reliably with Entity Model Features (EMF): EMF's 104 mixins rebuild 95 loaded classes, and JBR's enhanced redefinition also marks 1095 indirectly affected classes; a later C2 compilation then aborts with `Internal Error (ciMethod.cpp:749) guarantee(CURRENT_THREAD_ENV->jvmti_state_changed()) failed: old method not detected`. Pulse's mixin application reports 0 errors before the VM crash. It is a runtime limitation rather than a Pulse mixin failure: restart without EMF/ETF or wait for a fixed JBR build. `TESTING.md` and `GECE-NOTLARI.md` record the reproduction.
+
 ## Loads are slow or the server times out
 
 On 2026-12-11 the eight-mod first join had a live load of 2.965 s (4.236 s total). Keepalive replies are sent from the network thread, so the connection can stay open during the load. The window keeps processing events during a load, so Windows no longer marks the game "Not responding".

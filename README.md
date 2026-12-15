@@ -107,17 +107,21 @@ This is a working prototype, not a claim of universal mod compatibility.
 
 ## Changes in 0.2.0
 
-- Consent shows the full scrollable mod list with ids, versions, sizes and hash prefixes, titled by the real server address; trust is keyed by server address instead of the server-controlled MOTD, and is saved only after a successful load.
-- Downloaded jars are verified against the manifest twice (before caching and before loading) and their `fabric.mod.json` id/version must match the entry the player saw.
-- Payload decoding is bounded and file payloads are only decoded for files the client requested; a background transfer timeout and a Cancel button prevent stuck loading screens.
-- Jar-in-jar libraries are switched off and back on with their parent; dependency validation checks versions, `provides`, `conflicts`/`breaks`; failed loads roll back instead of staying half-registered.
-- Late mixin compatibility covers abstract mixins, `$self()` constructors and renamed fields; rebuilt classes keep earlier existing-object guards. Late loads take Mixin's transformer lock before its processor lock (preventing deadlock while mods start worker threads), alias mixin inner classes for static initializers, and repair existing FerriteCore and Sodium Extra state.
+The complete list is in [CHANGELOG.md](CHANGELOG.md). Highlights:
+
+- Consent shows the full scrollable mod list with ids, versions, sizes and hash prefixes, titled by the real server address; trust is keyed by server address/port instead of the server-controlled MOTD, is written atomically, and is saved only after a successful load.
+- Downloaded jars are verified against the manifest twice (before caching and before loading) and their `fabric.mod.json` id/version must match the entry the player saw. Duplicate manifests/ids/hashes and closed-connection manifests are rejected.
+- Payload decoding is bounded and file payloads are only decoded for files the client requested; a background transfer timeout and a Cancel button prevent stuck loading screens; server errors are sanitized.
+- Jar-in-jar libraries (including shared nested jars) are switched off and back on with their parents; dependency validation checks versions, `provides`, `conflicts`/`breaks`; failed loads roll back instead of staying half-registered, and same-process retries work.
+- Late mixin compatibility covers abstract mixins, `$self()` constructors, renamed fields, `@Shadow` static and instance fields (reflection bridge, including primitives), record static fields, mixin inner classes in static initializers, `<clinit>` `@Inject` handlers and `@Inject(target = @Desc(...))` selectors. Rebuilt classes keep earlier existing-object guards.
+- Late loads take Mixin's transformer lock before its processor lock (fixing a deadlock when mods such as c2me start worker threads), reopen Fabric API's picture-in-picture registry for late mods (Xaero's Minimap), clear a finished fading loading overlay before the late resource reload (Xaero's World Map), and repair existing FerriteCore and Sodium Extra state.
+- Client refresh rebuilds resources after every live load and replays lifecycle events (`CLIENT_STARTED`, etc.) after that reload completes. A live object pool catches up instance fields on existing objects.
 - The installer has download watchdogs and size caps, link-safe archive extraction, validated/reused Fabric profiles, pristine backups, offline re-install reuse and a headless no-argument guard. Build metadata comes from `gradle.properties`.
-- Unit tests (JUnit 5) cover payload limits, trust storage, installer JSON/archive/profile logic and the late-mixin alias machinery.
+- Unit tests (JUnit 5, 34 tests) cover payload limits, trust storage, consent scrolling, installer JSON/archive/profile logic and the late-mixin alias machinery. The compatibility scan records 36 OK out of 38 mods (see [TESTING.md](TESTING.md) and [wiki/Compatibility.md](wiki/Compatibility.md)); the two failures are Iris (a clean startup-only rejection) and Entity Model Features (a JetBrains Runtime C2 compiler bug after enhanced redefinition). CI builds and tests on Ubuntu and runs the real installer on Linux, macOS and Windows.
 
 ## Documentation
 
-User and server guides live in the [wiki](https://github.com/ali975/pulse/wiki) (sources in [wiki/](wiki/)). Contributions: [CONTRIBUTING.md](CONTRIBUTING.md). Security reports: [SECURITY.md](SECURITY.md).
+User and server guides live in the [wiki](https://github.com/ali975/pulse/wiki) (sources in [wiki/](wiki/)). Release notes and the full change list are in [CHANGELOG.md](CHANGELOG.md). Contributions: [CONTRIBUTING.md](CONTRIBUTING.md). Security reports: [SECURITY.md](SECURITY.md).
 
 ## License
 
