@@ -1,5 +1,7 @@
 package dev.pulse.live;
 
+import java.io.IOException;
+import java.io.InputStream;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -8,6 +10,8 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -18,20 +22,25 @@ import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.Type;
 import org.objectweb.asm.commons.ClassRemapper;
 import org.objectweb.asm.commons.Remapper;
+import org.objectweb.asm.tree.AbstractInsnNode;
 import org.objectweb.asm.tree.AnnotationNode;
 import org.objectweb.asm.tree.ClassNode;
 import org.objectweb.asm.tree.FieldInsnNode;
 import org.objectweb.asm.tree.FieldNode;
 import org.objectweb.asm.tree.FrameNode;
+import org.objectweb.asm.tree.InnerClassNode;
 import org.objectweb.asm.tree.InsnList;
 import org.objectweb.asm.tree.InsnNode;
 import org.objectweb.asm.tree.JumpInsnNode;
+import org.objectweb.asm.tree.LdcInsnNode;
 import org.objectweb.asm.tree.LabelNode;
 import org.objectweb.asm.tree.MethodInsnNode;
 import org.objectweb.asm.tree.MethodNode;
 import org.objectweb.asm.tree.TypeInsnNode;
 import org.objectweb.asm.tree.VarInsnNode;
+import net.fabricmc.loader.impl.launch.FabricLauncherBase;
 import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
+import org.spongepowered.asm.service.MixinService;
 
 import dev.pulse.PulseLog;
 
@@ -528,16 +537,38 @@ final class LateMixinCompat {
         String simple = internal.substring(internal.lastIndexOf('/') + 1).replaceAll("[^A-Za-z0-9_$]", "_");
         String alias = "dev.pulse.lateinit." + simple + "_" + Integer.toHexString(className.hashCode());
         String aliasInternal = alias.replace('.', '/');
+        // Mixin inner classes (lambdas, anonymous helpers) live in the mixin package and cannot be loaded directly.
+        // Give the alias its own copies in dev.pulse.lateinit so its <clinit> and methods can reference them.
+        Set<String> innerOriginals = new LinkedHashSet<>();
+        ClassNode rawSource = source.getClassNode(0);
+        if (rawSource.innerClasses != null) {
+            for (InnerClassNode ic : rawSource.innerClasses) {
+                if (ic.name.startsWith(internal + "$")) innerOriginals.add(ic.name);
+            }
+        }
+        try {
+            Object declared = Reflect.call(source, "getInnerClasses", new Class<?>[0]);
+            if (declared instanceof Set<?> set) {
+                for (Object n : set) if (n instanceof String s && s.startsWith(internal + "$")) innerOriginals.add(s);
+            }
+        } catch (Throwable ignored) {
+            // older Mixin builds; the InnerClasses attribute above is enough
+        }
+        Map<String, String> innerAliases = new LinkedHashMap<>();
+        for (String inner : innerOriginals) innerAliases.put(inner, aliasInternal + inner.substring(internal.length()));
         ClassWriter writer = new ClassWriter(0);
         Remapper remapper = new Remapper(Opcodes.ASM9) {
             @Override
             public String map(String internalName) {
-                return internal.equals(internalName) ? aliasInternal : internalName;
+                if (internal.equals(internalName)) return aliasInternal;
+                String mapped = innerAliases.get(internalName);
+                return mapped != null ? mapped : internalName;
             }
         };
-        source.getClassNode(0).accept(new ClassRemapper(writer, remapper));
+        rawSource.accept(new ClassRemapper(writer, remapper));
         ClassNode node = new ClassNode();
         new ClassReader(writer.toByteArray()).accept(node, 0);
+        openAliasAccess(node);
 
         // Ask: "which class does $self() return?", add the static hand-off field and concrete stubs.
         if (node.fields.stream().noneMatch(f -> f.name.equals(SELF_FIELD))) {
@@ -569,13 +600,160 @@ final class LateMixinCompat {
             setSelfBody(self, aliasInternal);
             node.methods.add(self);
         }
+        // @Shadow instance field reads/writes in the alias must touch the real target object's field (often
+        // private), so rewrite them to generated helpers that go through LateAccess reflection.
+        if (targets.size() == 1) {
+            String targetInternal = targets.iterator().next();
+            Map<String, FieldNode> shadowFields = new LinkedHashMap<>();
+            for (FieldNode field : source.getClassNode(0).fields) {
+                if ((field.access & Opcodes.ACC_STATIC) == 0 && shadow(field)) shadowFields.put(field.name, field);
+            }
+            if (!shadowFields.isEmpty()) {
+                String selfDesc = "()L" + targetInternal + ";";
+                Map<String, String> getters = new LinkedHashMap<>();
+                Map<String, String> setters = new LinkedHashMap<>();
+                int index = 0;
+                for (FieldNode field : shadowFields.values()) {
+                    String sanitized = field.name.replaceAll("[^A-Za-z0-9_$]", "_");
+                    String getter = "pulse$shadow$get$" + index + "$" + sanitized;
+                    String setter = "pulse$shadow$set$" + index + "$" + sanitized;
+                    index++;
+                    addShadowGetter(node, targetInternal, field, getter);
+                    addShadowSetter(node, aliasInternal, targetInternal, field, setter);
+                    getters.put(field.name, getter);
+                    setters.put(field.name, setter);
+                }
+                for (MethodNode m : node.methods) {
+                    for (AbstractInsnNode insn : m.instructions.toArray()) {
+                        if (!(insn instanceof FieldInsnNode field)) continue;
+                        int opcode = field.getOpcode();
+                        if (field.owner.equals(aliasInternal) && shadowFields.containsKey(field.name)
+                                && (opcode == Opcodes.GETFIELD || opcode == Opcodes.PUTFIELD)) {
+                            InsnList replacement = new InsnList();
+                            if (opcode == Opcodes.GETFIELD) {
+                                replacement.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL, aliasInternal, "$self", selfDesc, false));
+                                String getter = getters.get(field.name);
+                                replacement.add(new MethodInsnNode(Opcodes.INVOKESTATIC, aliasInternal, getter,
+                                        "(L" + targetInternal + ";)" + field.desc, false));
+                            } else {
+                                // Keep the caller's (alias, value) stack layout: the setter helper takes the alias and
+                                // calls $self() itself, which also works for category-2 primitive values.
+                                String setter = setters.get(field.name);
+                                replacement.add(new MethodInsnNode(Opcodes.INVOKESTATIC, aliasInternal, setter,
+                                        "(L" + aliasInternal + ";" + field.desc + ")V", false));
+                            }
+                            m.instructions.insertBefore(field, replacement);
+                            m.instructions.remove(field);
+                        }
+                    }
+                }
+            }
+        }
 
         ClassWriter out = new ClassWriter(ClassWriter.COMPUTE_MAXS);
         node.accept(out);
         // One loader per alias: an alias whose static initializer failed is unusable forever, and a retry needs a fresh copy.
-        Class<?> defined = new AliasLoader(LateMixinCompat.class.getClassLoader()).define(alias, out.toByteArray());
+        AliasLoader loader = new AliasLoader(LateMixinCompat.class.getClassLoader());
+        for (Map.Entry<String, String> entry : innerAliases.entrySet()) {
+            try {
+                byte[] innerBytes = readClassBytes(entry.getKey());
+                ClassWriter innerWriter = new ClassWriter(0);
+                new ClassReader(innerBytes).accept(new ClassRemapper(innerWriter, remapper), 0);
+                ClassNode innerNode = new ClassNode();
+                new ClassReader(innerWriter.toByteArray()).accept(innerNode, 0);
+                openAliasAccess(innerNode);
+                ClassWriter innerOut = new ClassWriter(0);
+                innerNode.accept(innerOut);
+                loader.define(entry.getValue().replace('/', '.'), innerOut.toByteArray());
+            } catch (Throwable t) {
+                PulseLog.LOG.debug("Cannot alias inner class {} of {}: {}", entry.getKey(), className, LiveMixins.describe(t));
+            }
+        }
+        Class<?> defined = loader.define(alias, out.toByteArray());
         ALIASES.put(className, defined);
         return defined;
+    }
+
+
+    /** Alias copies live in one helper loader and package, so drop nest attributes and open private members. */
+    private static void openAliasAccess(ClassNode node) {
+        node.nestHostClass = null;
+        if (node.nestMembers != null) node.nestMembers.clear();
+        node.access = open(node.access);
+        for (FieldNode field : node.fields) field.access = open(field.access);
+        for (MethodNode method : node.methods) method.access = open(method.access);
+    }
+
+    private static int open(int access) {
+        return (access & Opcodes.ACC_PRIVATE) != 0 ? (access & ~Opcodes.ACC_PRIVATE) | Opcodes.ACC_PUBLIC : access;
+    }
+
+    private static void addShadowGetter(ClassNode owner, String targetInternal, FieldNode field, String name) {
+        String desc = "(L" + targetInternal + ";)" + field.desc;
+        MethodNode m = new MethodNode(Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC, name, desc, null, null);
+        m.instructions.add(new VarInsnNode(Opcodes.ALOAD, 0));
+        m.instructions.add(new LdcInsnNode(field.name));
+        m.instructions.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "dev/pulse/live/LateAccess", "get",
+                "(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/Object;", false));
+        emitUnbox(m, field.desc);
+        m.instructions.add(new InsnNode(Type.getType(field.desc).getOpcode(Opcodes.IRETURN)));
+        m.maxStack = 2;
+        m.maxLocals = 1;
+        owner.methods.add(m);
+    }
+
+    private static void addShadowSetter(ClassNode owner, String aliasInternal, String targetInternal, FieldNode field, String name) {
+        String desc = "(L" + aliasInternal + ";" + field.desc + ")V";
+        MethodNode m = new MethodNode(Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC, name, desc, null, null);
+        m.instructions.add(new VarInsnNode(Opcodes.ALOAD, 0));
+        m.instructions.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL, aliasInternal, "$self", "()L" + targetInternal + ";", false));
+        m.instructions.add(new LdcInsnNode(field.name));
+        Type type = Type.getType(field.desc);
+        m.instructions.add(new VarInsnNode(type.getOpcode(Opcodes.ILOAD), 1));
+        emitBox(m, field.desc);
+        m.instructions.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "dev/pulse/live/LateAccess", "set",
+                "(Ljava/lang/Object;Ljava/lang/String;Ljava/lang/Object;)V", false));
+        m.instructions.add(new InsnNode(Opcodes.RETURN));
+        m.maxStack = 4;
+        m.maxLocals = 1 + type.getSize();
+        owner.methods.add(m);
+    }
+
+    private static void emitUnbox(MethodNode m, String desc) {
+        switch (desc) {
+            case "Z" -> castAndInvoke(m, "java/lang/Boolean", "booleanValue", "()Z");
+            case "B" -> castAndInvoke(m, "java/lang/Byte", "byteValue", "()B");
+            case "C" -> castAndInvoke(m, "java/lang/Character", "charValue", "()C");
+            case "S" -> castAndInvoke(m, "java/lang/Short", "shortValue", "()S");
+            case "I" -> castAndInvoke(m, "java/lang/Integer", "intValue", "()I");
+            case "J" -> castAndInvoke(m, "java/lang/Long", "longValue", "()J");
+            case "F" -> castAndInvoke(m, "java/lang/Float", "floatValue", "()F");
+            case "D" -> castAndInvoke(m, "java/lang/Double", "doubleValue", "()D");
+            default -> m.instructions.add(new TypeInsnNode(Opcodes.CHECKCAST, desc.startsWith("[") ? desc : Type.getType(desc).getInternalName()));
+        }
+    }
+
+    private static void castAndInvoke(MethodNode m, String wrapper, String method, String methodDesc) {
+        m.instructions.add(new TypeInsnNode(Opcodes.CHECKCAST, wrapper));
+        m.instructions.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL, wrapper, method, methodDesc, false));
+    }
+
+    private static void emitBox(MethodNode m, String desc) {
+        switch (desc) {
+            case "Z" -> box(m, "java/lang/Boolean", "valueOf", "(Z)Ljava/lang/Boolean;");
+            case "B" -> box(m, "java/lang/Byte", "valueOf", "(B)Ljava/lang/Byte;");
+            case "C" -> box(m, "java/lang/Character", "valueOf", "(C)Ljava/lang/Character;");
+            case "S" -> box(m, "java/lang/Short", "valueOf", "(S)Ljava/lang/Short;");
+            case "I" -> box(m, "java/lang/Integer", "valueOf", "(I)Ljava/lang/Integer;");
+            case "J" -> box(m, "java/lang/Long", "valueOf", "(J)Ljava/lang/Long;");
+            case "F" -> box(m, "java/lang/Float", "valueOf", "(F)Ljava/lang/Float;");
+            case "D" -> box(m, "java/lang/Double", "valueOf", "(D)Ljava/lang/Double;");
+            default -> { }
+        }
+    }
+
+    private static void box(MethodNode m, String wrapper, String method, String methodDesc) {
+        m.instructions.add(new MethodInsnNode(Opcodes.INVOKESTATIC, wrapper, method, methodDesc, false));
     }
 
     private static void setSelfBody(MethodNode m, String aliasInternal) {
@@ -631,22 +809,33 @@ final class LateMixinCompat {
     }
 
     private static void writeStatic(Field field, Object value) {
-        Object unsafe = Reflect.getStatic(Reflect.type("sun.misc.Unsafe"), "theUnsafe");
-        Object base = Reflect.call(unsafe, "staticFieldBase", new Class<?>[]{Field.class}, field);
-        long offset = Reflect.call(unsafe, "staticFieldOffset", new Class<?>[]{Field.class}, field);
-        Class<?> type = field.getType();
-        Class<?>[] signature = new Class<?>[]{Object.class, long.class, type.isPrimitive() ? type : Object.class};
-        String method = !type.isPrimitive() ? "putObject"
-                : type == boolean.class ? "putBoolean"
-                : type == byte.class ? "putByte"
-                : type == char.class ? "putChar"
-                : type == short.class ? "putShort"
-                : type == int.class ? "putInt"
-                : type == long.class ? "putLong"
-                : type == float.class ? "putFloat"
-                : type == double.class ? "putDouble" : null;
-        if (method == null) throw new IllegalStateException("Unsupported static field type " + type);
-        Reflect.call(unsafe, method, signature, base, offset, value);
+        try {
+            Object unsafe = Reflect.getStatic(Reflect.type("sun.misc.Unsafe"), "theUnsafe");
+            Object base = Reflect.call(unsafe, "staticFieldBase", new Class<?>[]{Field.class}, field);
+            long offset = Reflect.call(unsafe, "staticFieldOffset", new Class<?>[]{Field.class}, field);
+            Class<?> type = field.getType();
+            Class<?>[] signature = new Class<?>[]{Object.class, long.class, type.isPrimitive() ? type : Object.class};
+            String method = !type.isPrimitive() ? "putObject"
+                    : type == boolean.class ? "putBoolean"
+                    : type == byte.class ? "putByte"
+                    : type == char.class ? "putChar"
+                    : type == short.class ? "putShort"
+                    : type == int.class ? "putInt"
+                    : type == long.class ? "putLong"
+                    : type == float.class ? "putFloat"
+                    : type == double.class ? "putDouble" : null;
+            if (method == null) throw new IllegalStateException("Unsupported static field type " + type);
+            Reflect.call(unsafe, method, signature, base, offset, value);
+        } catch (UnsupportedOperationException | IllegalArgumentException e) {
+            // Record classes refuse Unsafe.staticFieldBase; newly added fields were made non-final for this path.
+            try {
+                field.setAccessible(true);
+                field.set(null, value);
+            } catch (ReflectiveOperationException | RuntimeException fallback) {
+                fallback.addSuppressed(e);
+                throw new IllegalStateException("Cannot write static field " + field, fallback);
+            }
+        }
     }
 
     private static ClassNode node(byte[] bytes) {
@@ -706,13 +895,57 @@ final class LateMixinCompat {
     private record OwnField(Field destination, FieldNode sourceField) {
     }
 
+    private static byte[] readClassBytes(String internalName) throws IOException {
+        String path = internalName + ".class";
+        try (InputStream in = MixinService.getService().getResourceAsStream(path)) {
+            if (in != null) {
+                byte[] bytes = in.readAllBytes();
+                if (bytes.length > 0) return bytes;
+            }
+        } catch (Throwable ignored) {
+            // fall through to the class loader resource
+        }
+        try (InputStream in = LateMixinCompat.class.getClassLoader().getResourceAsStream(path)) {
+            if (in != null) return in.readAllBytes();
+        } catch (Throwable ignored) {
+            // fall through to the Fabric launcher loader
+        }
+        try {
+            ClassLoader loader = FabricLauncherBase.getLauncher().getTargetClassLoader();
+            if (loader != null) {
+                try (InputStream in = loader.getResourceAsStream(path)) {
+                    if (in != null) return in.readAllBytes();
+                }
+            }
+        } catch (Throwable ignored) {
+            // no Fabric launcher in unit tests
+        }
+        throw new IOException("class bytes not found for " + internalName);
+    }
+
     private static final class AliasLoader extends ClassLoader {
+        private final Map<String, Class<?>> local = new HashMap<>();
+
         private AliasLoader(ClassLoader parent) {
             super(parent);
         }
 
         private Class<?> define(String name, byte[] bytes) {
-            return defineClass(name, bytes, 0, bytes.length);
+            Class<?> type = defineClass(name, bytes, 0, bytes.length);
+            local.put(name, type);
+            return type;
+        }
+
+        @Override
+        protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+            if (!name.startsWith("dev.pulse.lateinit.")) return super.loadClass(name, resolve);
+            synchronized (getClassLoadingLock(name)) {
+                Class<?> type = findLoadedClass(name);
+                if (type == null) type = local.get(name);
+                if (type == null) throw new ClassNotFoundException(name);
+                if (resolve) resolveClass(type);
+                return type;
+            }
         }
     }
 }

@@ -94,41 +94,48 @@ public final class LiveMixins {
         Set<String> targets = new LinkedHashSet<>(extraTargets);
         int mixinCount = 0;
 
-        synchronized (processor) {
-            Map<Object, Boolean> required = new HashMap<>();
-            try {
-                // A target that is already loaded makes a "required" config throw during prepare. Pulse handles those
-                // targets itself, so prepare with required=false and restore the flag before applying.
-                for (Config handle : added) {
-                    Object config = handle.getConfig();
-                    required.put(config, requiredField.getBoolean(config));
-                    requiredField.setBoolean(config, false);
-                }
-                Reflect.call(processor, "select", new Class<?>[]{MixinEnvironment.class}, MixinEnvironment.getCurrentEnvironment());
-            } catch (IllegalAccessException e) {
-                throw new IllegalStateException(e);
-            } finally {
-                required.forEach((config, value) -> {
-                    try {
-                        requiredField.setBoolean(config, value);
-                    } catch (IllegalAccessException e) {
-                        throw new IllegalStateException(e);
+        // Lock order matters: MixinTransformer.transformClass (which background game threads use while loading
+        // classes) locks the transformer first and the processor second. Taking the processor lock alone here
+        // deadlocks as soon as a mod's config plugin starts a worker thread that loads a class: the worker holds
+        // the transformer and waits for the processor while this thread, holding the processor, needs the
+        // transformer to load the next plugin class. Always take the transformer lock first.
+        synchronized (transformer) {
+            synchronized (processor) {
+                Map<Object, Boolean> required = new HashMap<>();
+                try {
+                    // A target that is already loaded makes a "required" config throw during prepare. Pulse handles those
+                    // targets itself, so prepare with required=false and restore the flag before applying.
+                    for (Config handle : added) {
+                        Object config = handle.getConfig();
+                        required.put(config, requiredField.getBoolean(config));
+                        requiredField.setBoolean(config, false);
                     }
-                });
-            }
-            clearErrorState(processor, errors, "prepare");
-            if (!added.isEmpty()) {
-                PulseLog.LOG.info("Mixin may report targets 'loaded too early' above; that is expected, Pulse rebuilds those classes now");
-            }
+                    Reflect.call(processor, "select", new Class<?>[]{MixinEnvironment.class}, MixinEnvironment.getCurrentEnvironment());
+                } catch (IllegalAccessException e) {
+                    throw new IllegalStateException(e);
+                } finally {
+                    required.forEach((config, value) -> {
+                        try {
+                            requiredField.setBoolean(config, value);
+                        } catch (IllegalAccessException e) {
+                            throw new IllegalStateException(e);
+                        }
+                    });
+                }
+                clearErrorState(processor, errors, "prepare");
+                if (!added.isEmpty()) {
+                    PulseLog.LOG.info("Mixin may report targets 'loaded too early' above; that is expected, Pulse rebuilds those classes now");
+                }
 
-            for (Config handle : added) {
-                checkPrepared(handle);
-                IMixinConfig config = handle.getConfig();
-                Set<String> configTargets = config.getTargets();
-                targets.addAll(configTargets);
-                mixinCount += Reflect.<Integer>call(config, "getMixinCount", new Class<?>[0]);
+                for (Config handle : added) {
+                    checkPrepared(handle);
+                    IMixinConfig config = handle.getConfig();
+                    Set<String> configTargets = config.getTargets();
+                    targets.addAll(configTargets);
+                    mixinCount += Reflect.<Integer>call(config, "getMixinCount", new Class<?>[0]);
+                }
+                ACTIVE.addAll(added);
             }
-            ACTIVE.addAll(added);
         }
 
         Map<String, List<IMixinInfo>> guardSources = mixinSources(ACTIVE, targets);
@@ -185,32 +192,34 @@ public final class LiveMixins {
         Set<String> targets = new LinkedHashSet<>();
         int mixinCount = 0;
         List<Config> changed = new ArrayList<>();
-        synchronized (processor) {
-            List<Object> configs = (List<Object>) Reflect.get(processor, "configs");
-            for (Config handle : handles) {
-                Object config = handle.getConfig();
-                if (enable) {
-                    if (!REMOVED.remove(handle)) continue; // was kept in place, nothing to put back
-                    if (!configs.contains(config)) configs.add(config);
-                    ACTIVE.add(handle);
-                } else {
-                    if (REMOVED.contains(handle)) continue;
-                    String reason = force ? null : structural(handle);
-                    if (reason != null) {
-                        PulseLog.LOG.info("Keeping {} applied while its mod is off: {}", handle.getName(), reason);
-                        continue;
+        synchronized (transformer) {
+            synchronized (processor) {
+                List<Object> configs = (List<Object>) Reflect.get(processor, "configs");
+                for (Config handle : handles) {
+                    Object config = handle.getConfig();
+                    if (enable) {
+                        if (!REMOVED.remove(handle)) continue; // was kept in place, nothing to put back
+                        if (!configs.contains(config)) configs.add(config);
+                        ACTIVE.add(handle);
+                    } else {
+                        if (REMOVED.contains(handle)) continue;
+                        String reason = force ? null : structural(handle);
+                        if (reason != null) {
+                            PulseLog.LOG.info("Keeping {} applied while its mod is off: {}", handle.getName(), reason);
+                            continue;
+                        }
+                        configs.remove(config);
+                        REMOVED.add(handle);
+                        ACTIVE.remove(handle);
                     }
-                    configs.remove(config);
-                    REMOVED.add(handle);
-                    ACTIVE.remove(handle);
+                    changed.add(handle);
+                    // getTargets() is wider than this config's own mixins; rebuild only classes it really mixes into.
+                    for (String target : handle.getConfig().getTargets()) {
+                        List<IMixinInfo> own = Reflect.call(config, "getMixinsFor", new Class<?>[]{String.class}, target);
+                        if (own != null && !own.isEmpty()) targets.add(target);
+                    }
+                    mixinCount += Reflect.<Integer>call(config, "getMixinCount", new Class<?>[0]);
                 }
-                changed.add(handle);
-                // getTargets() is wider than this config's own mixins; rebuild only classes it really mixes into.
-                for (String target : handle.getConfig().getTargets()) {
-                    List<IMixinInfo> own = Reflect.call(config, "getMixinsFor", new Class<?>[]{String.class}, target);
-                    if (own != null && !own.isEmpty()) targets.add(target);
-                }
-                mixinCount += Reflect.<Integer>call(config, "getMixinCount", new Class<?>[0]);
             }
         }
         // Guards must consider every mixin that is still active on a rebuilt class (otherwise rebuilding for
@@ -328,6 +337,7 @@ public final class LiveMixins {
                 rebuilt = LateMixinCompat.addInstanceGuards(name, original, rebuilt, guardSources.getOrDefault(name, List.of()));
                 rebuilt = keepAccess(e.getValue(), rebuilt);
                 rebuilt = keepShape(name, rebuilt, e.getValue());
+                rebuilt = relaxRecordStatics(e.getValue(), rebuilt);
                 if (e.getValue().isEnum() && changesFields(e.getValue(), rebuilt)) {
                     // Redefining an enum with a new field layout corrupts its constants (seen: Direction.NORTH.name()
                     // became "north", which broke every switch over Direction). Leave such enums as they are; the
@@ -518,6 +528,31 @@ public final class LiveMixins {
         ClassWriter writer = new ClassWriter(0);
         after.accept(writer);
         PulseLog.LOG.debug("Kept {} member(s) of {} that its switched-off mixins had added", kept, name);
+        return writer.toByteArray();
+    }
+
+    /**
+     * Static fields newly added by a late mixin to an already loaded record class cannot be written with
+     * Unsafe.staticFieldBase (the JVM refuses it for record classes) and reflection refuses final fields.
+     * Clearing ACC_FINAL on only those newly added static fields lets initializeStaticFields write their value.
+     */
+    private static byte[] relaxRecordStatics(Class<?> loaded, byte[] rebuilt) {
+        if (!loaded.isRecord()) return rebuilt;
+        Set<String> live = new HashSet<>();
+        for (Field field : loaded.getDeclaredFields()) live.add(field.getName() + ":" + Type.getDescriptor(field.getType()));
+        ClassNode node = new ClassNode();
+        new ClassReader(rebuilt).accept(node, 0);
+        boolean changed = false;
+        for (FieldNode field : node.fields) {
+            if ((field.access & Opcodes.ACC_STATIC) == 0 || (field.access & Opcodes.ACC_FINAL) == 0) continue;
+            if (live.contains(field.name + ":" + field.desc)) continue;
+            field.access &= ~Opcodes.ACC_FINAL;
+            changed = true;
+        }
+        if (!changed) return rebuilt;
+        ClassWriter writer = new ClassWriter(0);
+        node.accept(writer);
+        PulseLog.LOG.info("Relaxed final static field(s) added to record {}", loaded.getName());
         return writer.toByteArray();
     }
 

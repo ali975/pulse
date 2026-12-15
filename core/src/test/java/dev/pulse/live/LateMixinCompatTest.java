@@ -177,6 +177,124 @@ class LateMixinCompatTest {
         assertEquals("hello", StaticTarget.derived, "the alias <clinit> must see the target's @Shadow static value");
     }
 
+    public static class ShadowTarget {
+        private String seed;
+        public String derived;
+    }
+
+    public static class ShadowFieldMixin {
+        private String seed;
+
+        private String derived;
+
+        public ShadowFieldMixin() {
+            this.derived = this.seed;
+        }
+    }
+
+    public static class PrimitiveShadowTarget {
+        private int seed = 7;
+        public int derived;
+    }
+
+    @Test
+    void shadowPrimitiveFieldsCanBeReadAndWrittenInAliasConstructor() throws Exception {
+        String name = "dev.pulse.live.TestPrimShadowMixin";
+        String internal = "dev/pulse/live/TestPrimShadowMixin";
+        ClassWriter cw = new ClassWriter(0);
+        cw.visit(Opcodes.V21, Opcodes.ACC_PUBLIC | Opcodes.ACC_SUPER, internal, null, "java/lang/Object", null);
+        cw.visitField(Opcodes.ACC_PRIVATE, "seed", "I", null, null)
+                .visitAnnotation("Lorg/spongepowered/asm/mixin/Shadow;", false).visitEnd();
+        cw.visitField(Opcodes.ACC_PRIVATE, "derived", "I", null, null).visitEnd();
+        var ctor = cw.visitMethod(Opcodes.ACC_PUBLIC, "<init>", "()V", null, null);
+        ctor.visitCode();
+        ctor.visitVarInsn(Opcodes.ALOAD, 0);
+        ctor.visitMethodInsn(Opcodes.INVOKESPECIAL, "java/lang/Object", "<init>", "()V", false);
+        // this.seed = 99 (write through the shadow setter)
+        ctor.visitVarInsn(Opcodes.ALOAD, 0);
+        ctor.visitIntInsn(Opcodes.BIPUSH, 99);
+        ctor.visitFieldInsn(Opcodes.PUTFIELD, internal, "seed", "I");
+        // this.derived = this.seed (read through the shadow getter)
+        ctor.visitVarInsn(Opcodes.ALOAD, 0);
+        ctor.visitVarInsn(Opcodes.ALOAD, 0);
+        ctor.visitFieldInsn(Opcodes.GETFIELD, internal, "seed", "I");
+        ctor.visitFieldInsn(Opcodes.PUTFIELD, internal, "derived", "I");
+        ctor.visitInsn(Opcodes.RETURN);
+        ctor.visitMaxs(2, 1);
+        ctor.visitEnd();
+        cw.visitEnd();
+        byte[] bytes = cw.toByteArray();
+        ClassNode node = new ClassNode();
+        new ClassReader(bytes).accept(node, 0);
+        IMixinInfo info = new IMixinInfo() {
+            @Override public IMixinConfig getConfig() { return null; }
+            @Override public String getName() { return name; }
+            @Override public String getClassName() { return name; }
+            @Override public String getClassRef() { return internal; }
+            @Override public byte[] getClassBytes() { return bytes; }
+            @Override public boolean isDetachedSuper() { return false; }
+            @Override public ClassNode getClassNode(int pass) { return node; }
+            @Override public List<String> getTargetClasses() { return List.of(PrimitiveShadowTarget.class.getName()); }
+            @Override public int getPriority() { return 0; }
+            @Override public MixinEnvironment.Phase getPhase() { return MixinEnvironment.Phase.DEFAULT; }
+        };
+        PrimitiveShadowTarget target = new PrimitiveShadowTarget();
+        LateMixinCompat.initializeInstanceFields(PrimitiveShadowTarget.class,
+                List.of(PrimitiveShadowTarget.class.getDeclaredField("derived")), List.of(info),
+                LivePool.containing(target), true);
+        Field seed = PrimitiveShadowTarget.class.getDeclaredField("seed");
+        seed.setAccessible(true);
+        assertEquals(99, seed.getInt(target), "the @Shadow primitive setter must write the target field");
+        assertEquals(99, target.derived, "the @Shadow primitive getter must read the value just written");
+    }
+
+    @Test
+    void shadowInstanceFieldIsReadFromTargetInAliasConstructor() throws Exception {
+        // Build a raw mixin class with a @Shadow instance field "seed" and a derived field assigned in the constructor.
+        // The source class below is compiled with both fields; mark "seed" as @Shadow with ASM so the raw shape matches.
+        String name = "dev.pulse.live.TestShadowMixin";
+        String internal = "dev/pulse/live/TestShadowMixin";
+        ClassWriter cw = new ClassWriter(0);
+        cw.visit(Opcodes.V21, Opcodes.ACC_PUBLIC | Opcodes.ACC_SUPER, internal, null, "java/lang/Object", null);
+        cw.visitField(Opcodes.ACC_PRIVATE, "seed", "Ljava/lang/String;", null, null)
+                .visitAnnotation("Lorg/spongepowered/asm/mixin/Shadow;", false).visitEnd();
+        cw.visitField(Opcodes.ACC_PRIVATE, "derived", "Ljava/lang/String;", null, null).visitEnd();
+        var ctor = cw.visitMethod(Opcodes.ACC_PUBLIC, "<init>", "()V", null, null);
+        ctor.visitCode();
+        ctor.visitVarInsn(Opcodes.ALOAD, 0);
+        ctor.visitMethodInsn(Opcodes.INVOKESPECIAL, "java/lang/Object", "<init>", "()V", false);
+        ctor.visitVarInsn(Opcodes.ALOAD, 0);
+        ctor.visitVarInsn(Opcodes.ALOAD, 0);
+        ctor.visitFieldInsn(Opcodes.GETFIELD, internal, "seed", "Ljava/lang/String;");
+        ctor.visitFieldInsn(Opcodes.PUTFIELD, internal, "derived", "Ljava/lang/String;");
+        ctor.visitInsn(Opcodes.RETURN);
+        ctor.visitMaxs(2, 1);
+        ctor.visitEnd();
+        cw.visitEnd();
+        byte[] bytes = cw.toByteArray();
+        ClassNode node = new ClassNode();
+        new ClassReader(bytes).accept(node, 0);
+        IMixinInfo info = new IMixinInfo() {
+            @Override public IMixinConfig getConfig() { return null; }
+            @Override public String getName() { return name; }
+            @Override public String getClassName() { return name; }
+            @Override public String getClassRef() { return internal; }
+            @Override public byte[] getClassBytes() { return bytes; }
+            @Override public boolean isDetachedSuper() { return false; }
+            @Override public ClassNode getClassNode(int pass) { return node; }
+            @Override public List<String> getTargetClasses() { return List.of(ShadowTarget.class.getName()); }
+            @Override public int getPriority() { return 0; }
+            @Override public MixinEnvironment.Phase getPhase() { return MixinEnvironment.Phase.DEFAULT; }
+        };
+        ShadowTarget target = new ShadowTarget();
+        Field seedField = ShadowTarget.class.getDeclaredField("seed");
+        seedField.setAccessible(true);
+        seedField.set(target, "live-seed");
+        LateMixinCompat.initializeInstanceFields(ShadowTarget.class, List.of(ShadowTarget.class.getDeclaredField("derived")),
+                List.of(info), LivePool.containing(target), true);
+        assertEquals("live-seed", target.derived, "the alias constructor must read the target's @Shadow instance field");
+    }
+
     public static class StaticHookTarget {
         public static int calls;
 
@@ -219,6 +337,45 @@ class LateMixinCompatTest {
         }
     }
 
+    public record StaticRecordTarget(int x) {
+        public static String value;
+    }
+
+    @Test
+    void recordStaticFieldIsInitializedThroughReflectionFallback() throws Exception {
+        String name = "dev.pulse.live.TestRecordMixin";
+        String internal = "dev/pulse/live/TestRecordMixin";
+        ClassWriter cw = new ClassWriter(0);
+        cw.visit(Opcodes.V21, Opcodes.ACC_PUBLIC | Opcodes.ACC_SUPER, internal, null, "java/lang/Object", null);
+        cw.visitField(Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC, "value", "Ljava/lang/String;", null, null).visitEnd();
+        var clinit = cw.visitMethod(Opcodes.ACC_STATIC, "<clinit>", "()V", null, null);
+        clinit.visitCode();
+        clinit.visitLdcInsn("record-value");
+        clinit.visitFieldInsn(Opcodes.PUTSTATIC, internal, "value", "Ljava/lang/String;");
+        clinit.visitInsn(Opcodes.RETURN);
+        clinit.visitMaxs(1, 0);
+        clinit.visitEnd();
+        cw.visitEnd();
+        byte[] bytes = cw.toByteArray();
+        ClassNode node = new ClassNode();
+        new ClassReader(bytes).accept(node, 0);
+        IMixinInfo info = new IMixinInfo() {
+            @Override public IMixinConfig getConfig() { return null; }
+            @Override public String getName() { return name; }
+            @Override public String getClassName() { return name; }
+            @Override public String getClassRef() { return internal; }
+            @Override public byte[] getClassBytes() { return bytes; }
+            @Override public boolean isDetachedSuper() { return false; }
+            @Override public ClassNode getClassNode(int pass) { return node; }
+            @Override public List<String> getTargetClasses() { return List.of(StaticRecordTarget.class.getName()); }
+            @Override public int getPriority() { return 0; }
+            @Override public MixinEnvironment.Phase getPhase() { return MixinEnvironment.Phase.DEFAULT; }
+        };
+        StaticRecordTarget.value = null;
+        LateMixinCompat.initializeStaticFields(StaticRecordTarget.class, Set.of(), List.of(info), new ArrayList<>());
+        assertEquals("record-value", StaticRecordTarget.value);
+    }
+
     @Test
     void reactivationOnlyTouchesObjectsWithDefaultFields() throws Exception {
         byte[] bytes = mixinBytes();
@@ -239,4 +396,48 @@ class LateMixinCompatTest {
         assertSame(marker, alreadySet.value, "a non-default field value must not be overwritten");
         assertEquals(marker, alreadySet.value);
     }
+    public static class InnerStaticTarget {
+        public static Object value;
+    }
+
+    public static class InnerInitMixin {
+        public static final Object value = new SupplierImpl();
+
+        private static final class SupplierImpl {
+            @Override
+            public String toString() {
+                return "inner";
+            }
+        }
+    }
+
+    @Test
+    void staticFieldInitializerUsingMixinInnerClassIsAliased() throws Exception {
+        String className = InnerInitMixin.class.getName();
+        byte[] classBytes = InnerInitMixin.class.getClassLoader()
+                .getResourceAsStream(className.replace('.', '/') + ".class").readAllBytes();
+        ClassNode node = new ClassNode();
+        new ClassReader(classBytes).accept(node, 0);
+        IMixinInfo info = new IMixinInfo() {
+            @Override public IMixinConfig getConfig() { return null; }
+            @Override public String getName() { return className; }
+            @Override public String getClassName() { return className; }
+            @Override public String getClassRef() { return className.replace('.', '/'); }
+            @Override public byte[] getClassBytes() { return classBytes; }
+            @Override public boolean isDetachedSuper() { return false; }
+            @Override public ClassNode getClassNode(int pass) { return node; }
+            @Override public List<String> getTargetClasses() { return List.of(InnerStaticTarget.class.getName()); }
+            @Override public int getPriority() { return 0; }
+            @Override public MixinEnvironment.Phase getPhase() { return MixinEnvironment.Phase.DEFAULT; }
+        };
+        List<String> errors = new ArrayList<>();
+        InnerStaticTarget.value = null;
+        LateMixinCompat.initializeStaticFields(InnerStaticTarget.class, Set.of(), List.of(info), errors);
+        assertTrue(errors.isEmpty(), "unexpected errors: " + errors);
+        assertTrue(InnerStaticTarget.value != null);
+        assertEquals("inner", InnerStaticTarget.value.toString());
+        assertTrue(InnerStaticTarget.value.getClass().getName().startsWith("dev.pulse.lateinit."),
+                "inner class should be the remapped alias, was " + InnerStaticTarget.value.getClass().getName());
+    }
+
 }

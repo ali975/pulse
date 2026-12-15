@@ -13,6 +13,7 @@ import it.unimi.dsi.fastutil.objects.ReferenceSet;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.color.block.BlockColors;
+import net.minecraft.client.gui.screens.LoadingOverlay;
 import net.minecraft.client.color.block.BlockTintSource;
 import net.minecraft.client.renderer.texture.TextureManager;
 import net.minecraft.server.packs.resources.ReloadableResourceManager;
@@ -95,6 +96,7 @@ final class ClientRefresh {
         } catch (Throwable t) {
             return CompletableFuture.failedFuture(t);
         }
+        clearFadingLoadingOverlay(mc);
         CompletableFuture<Void> reload = mc.reloadResourcePacks();
         List<String> lifecycleErrors = new ArrayList<>();
         EventReplay.replayLatest(lifecycleErrors);
@@ -102,6 +104,25 @@ final class ClientRefresh {
             return CompletableFuture.failedFuture(new IllegalStateException(String.join("\n", lifecycleErrors)));
         }
         return reload;
+    }
+
+
+    /**
+     * Quick-play connections start while the initial LoadingOverlay is still fading out. Minecraft would then defer
+     * {@link Minecraft#reloadResourcePacks()} until the overlay disappears, and a late mod's first client tick can
+     * run (and look for its own resources) before that happens. The resource reload behind the overlay is already
+     * finished when the overlay is fading ({@code fadeOutStart != -1}), so removing the visual overlay is safe.
+     */
+    private static void clearFadingLoadingOverlay(Minecraft mc) {
+        if (!(mc.gui.overlay() instanceof LoadingOverlay overlay)) return;
+        try {
+            long fadeOutStart = (Long) Reflect.field(overlay.getClass(), "fadeOutStart").get(overlay);
+            if (fadeOutStart == -1L) return; // still loading resources; Minecraft's normal deferral is correct
+            mc.gui.setOverlay(null);
+            PulseLog.LOG.info("Cleared the finished loading overlay so late-mod resources reload immediately");
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            PulseLog.LOG.debug("Cannot inspect the loading overlay: {}", e.toString());
+        }
     }
 
     /** Replays JEI's own constructor-time resource-listener event on the already-created Minecraft object. */

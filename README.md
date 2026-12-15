@@ -99,7 +99,7 @@ This is a working prototype, not a claim of universal mod compatibility.
 
 - Only Minecraft 26.3 and Fabric are covered. The installer supports Windows, Linux and macOS (x64 and ARM); only Windows x64 was run in a real game.
 - Mixins that would add fields to an already loaded **enum** are not applied until restart (Lithium's and Sodium's `Direction` mixins in the test): redefining an enum with a new layout corrupts its constants.
-- Pulse initializes late-mixin static fields, and instance fields of known objects reachable from the registries and the client (blocks, items, block entity types, screens, renderers, …), including abstract mixins. Constructor hooks with primitive arguments, captured locals, `@Shadow` instance fields and `<clinit>` handlers that take more than a CallbackInfo are not replayed; `@Inject(target = @Desc(...))` selectors and simple `<clinit>` handlers are. Other objects created before a mixin arrived can still need individual adapters.
+- Pulse initializes late-mixin static fields (including mixin inner classes and record targets), and instance fields of known objects reachable from the registries and the client (blocks, items, block entity types, screens, renderers, …), including abstract mixins; `@Shadow` instance field reads and writes are routed through a reflection bridge. Constructor hooks with primitive arguments or captured locals and `<clinit>` handlers that take more than a CallbackInfo are not replayed; `@Inject(target = @Desc(...))` selectors and simple `<clinit>` handlers are. A few mods keep state in objects created before their mixin arrived and need small adapters (FerriteCore fast maps, Sodium Extra animation sprite links).
 - Very long loads can still exceed a server's configuration timeout. Mod jars are capped at 64 MiB each; a larger jar is skipped by the server with a warning.
 - Forge/NeoForge and mods without a compatible 26.3 Fabric build are not covered. Supporting Forge/NeoForge would be a separate loader backend, not a small addition.
 
@@ -111,7 +111,7 @@ This is a working prototype, not a claim of universal mod compatibility.
 - Downloaded jars are verified against the manifest twice (before caching and before loading) and their `fabric.mod.json` id/version must match the entry the player saw.
 - Payload decoding is bounded and file payloads are only decoded for files the client requested; a background transfer timeout and a Cancel button prevent stuck loading screens.
 - Jar-in-jar libraries are switched off and back on with their parent; dependency validation checks versions, `provides`, `conflicts`/`breaks`; failed loads roll back instead of staying half-registered.
-- Late mixin compatibility covers abstract mixins, `$self()` constructors and renamed fields; rebuilt classes keep earlier existing-object guards.
+- Late mixin compatibility covers abstract mixins, `$self()` constructors and renamed fields; rebuilt classes keep earlier existing-object guards. Late loads take Mixin's transformer lock before its processor lock (preventing deadlock while mods start worker threads), alias mixin inner classes for static initializers, and repair existing FerriteCore and Sodium Extra state.
 - The installer has download watchdogs and size caps, link-safe archive extraction, validated/reused Fabric profiles, pristine backups, offline re-install reuse and a headless no-argument guard. Build metadata comes from `gradle.properties`.
 - Unit tests (JUnit 5) cover payload limits, trust storage, installer JSON/archive/profile logic and the late-mixin alias machinery.
 

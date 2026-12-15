@@ -9,7 +9,7 @@ $env:JAVA_HOME='C:\Program Files\Java\jdk-25.0.4'
 .\gradlew.bat build --warning-mode all
 ```
 
-Result: **BUILD SUCCESSFUL**, no compiler or Gradle deprecation warnings. `./gradlew test` runs 30 JUnit 5 unit tests (12 installer, 18 core), all passing; `build` includes them.
+Result: **BUILD SUCCESSFUL**, no compiler or Gradle deprecation warnings. `./gradlew test` runs 34 JUnit 5 unit tests (12 installer, 22 core), all passing; `build` includes them.
 
 ## Installer
 
@@ -113,10 +113,12 @@ Problems found and fixed on the way:
 
 ### Unit tests
 
-`./gradlew test` → 30 tests, 0 failures: payload count/size/format bounds and the file-transfer guard
+`./gradlew test` → 34 tests, 0 failures: payload count/size/format bounds and the file-transfer guard
 (`PulsePayloadsTest`), trust store persistence and address normalization (`TrustStoreTest`), consent screen scroll key mapping/clamping (`ConsentScreenScrollTest`), abstract
 `$self()` mixin aliasing, reactivation catch-up, `@Shadow` static reads during alias class
-initialization and `<clinit>` `@Inject` handler replay (`LateMixinCompatTest`), class-tweaker target parsing
+initialization, `@Shadow` instance field get/set through the reflection bridge (including primitive
+fields), record static field initialization fallback, static initializer aliases with mixin inner
+classes and `<clinit>` `@Inject` handler replay (`LateMixinCompatTest`), class-tweaker target parsing
 and enum-constant heuristics (`LiveHelpersTest`), and installer JSON, Fabric profile validation/reuse,
 TAR/ZIP traversal, component-wise symlink-chain resolution, root-directory entries, download limits/timeout, pristine launcher profile backup (including a fresh install without an existing profile) and re-install behaviour (`InstallerTest`).
 
@@ -154,6 +156,16 @@ all eight jars through the new bounded file-transfer path. `pulse.autoTrust=true
 - `tools/compat-scan.ps1 -Slugs jade`: `jade 26.3.5+fabric` live-loaded 1 registry entry, 51 classes, 0 errors, 1902 ms live load (3094 ms total) and was recorded `OK`; the scan server stopped cleanly.
 - `tools/compat-scan.ps1 -Slugs inventory-profiles-next`: `OK` — server manifest included `fabric-language-kotlin`, `inventory-profiles-next` and `libipn`; the client live-loaded 16 mods (FLK plus its Kotlin libraries, libIPN and Inventory Profiles Next), 22 classes rebuilt, 0 errors, 1934 ms live load (3717 ms total). This is the end-to-end check of the `fabric-*` manifest fix.
 - `tools/compat-scan.ps1 -Slugs lambdynamiclights` (after the jar-dependency resolution fix): `lambdynamiclights 4.13.1+26.3` was recorded `OK`; the server manifest carried the single top-level mod and the client downloaded and live-loaded 8 mods (lambdynamiclights plus its 7 nested libraries), 37 mixins in 6 configs, 39 classes rebuilt, 7 fields caught up on the existing `Screen`, 0 errors, 2848 ms live load (4203 ms total). Nested/unknown jar dependency ids no longer abort the row.
+
+### Late-mixin, client-refresh and compatibility fixes (0.2.0)
+
+- **Mixin lock order (c2me):** `LiveMixins.apply`/`toggle` now take Mixin's transformer monitor before the processor monitor, matching `MixinTransformer.transformClass`. Previously a c2me config plugin that starts worker threads while Mixin selects configs deadlocked (render thread held the processor and needed the transformer to load the next plugin class; a worker held the transformer and waited for the processor). Local load: 214 mixins in 21 configs, 94 loaded classes rebuilt, 29 live mods, 0 errors, `result: ok: []`; end-to-end `tools/compat-scan.ps1 -Slugs c2me-fabric`: **OK**, 29 mods, 95 classes rebuilt, 3080 ms live load (4439 ms total).
+- **Mixin inner classes in late static initializers:** aliases now copy a mixin's inner/anonymous classes into `dev.pulse.lateinit` (nest attributes dropped, private members opened) and remap references to them. c2me's static `ThreadLocal` field (`MixinBlock$1`) now initializes. Unit test `staticFieldInitializerUsingMixinInnerClassIsAliased` covers it; the 34-test suite passes.
+- **FerriteCore:** `FerriteCoreCompat.initializeExistingStates` calls `FastMapStateHolderImpl.initializeFastMap` per owning block (StateHolder's `owner` identity) for existing states: 1286 block-state groups, 35 723 states; end-to-end scan **OK** (1 mod, 11 classes rebuilt, 1062 ms live load, 2312 ms total).
+- **Sodium Extra:** `SodiumExtraCompat.initializeExistingAnimations` pairs `TextureAtlas.animatedTexturesStates` with the animated sprites in `sprites` order and sets both Sodium Extra's sprite back-reference and Sodium's `parent` field on existing states (63 states / 63 parents linked in the test). End-to-end scan **OK** (3 mods, 95 classes rebuilt, 2704 ms live load, 4007 ms total).
+- **Xaero's Minimap:** the late picture-in-picture registry reopen (`LatePictureInPicture`) registers the mod's two pip renderers on the running GUI renderer; scan **OK** (2 mods, 8 registry entries, 28 classes rebuilt, 2477 ms live load, 4401 ms total).
+- **Xaero's World Map:** quick-play starts while the initial `LoadingOverlay` is fading out; `ClientRefresh.clearFadingLoadingOverlay` removes a fading overlay (`fadeOutStart != -1`, reload already complete) before calling `reloadResourcePacks`, so the late mod's own resource pack is reloaded before its first client tick looks for `assets/xaeroworldmap/vanilla_states.dat`. Scan **OK** (2 mods, 4 registry entries, 22 classes rebuilt, 2311 ms live load, 3484 ms total).
+- **Entity Model Features / Entity Texture Features (known VM limit):** live load applies 104 mixins in 2 configs and rebuilds 95 loaded classes with 0 Pulse errors, but JBR 25.0.4 b508.27 then aborts in C2: `Internal Error (ciMethod.cpp:749) guarantee(CURRENT_THREAD_ENV->jvmti_state_changed()) failed: old method not detected` (JBR enhanced redefinition marks indirectly affected subclasses' methods old; a later C2 compilation resolves one of them). Reproduced twice with localLoad and the compat scan, including with `-Xlog:redefine+class*=info` (1095 classes redefined via subclass propagation). Not a Pulse mixin failure; tracked as a runtime limitation.
 
 ### Rollback and same-process retry (0.2.0, synthetic mod)
 

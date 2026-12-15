@@ -298,6 +298,12 @@ public final class LiveModLoader {
                 mod.registered = own;
                 LOADED.put(mod.id(), mod);
             }
+            if (ordered.stream().anyMatch(mod -> mod.id().equals("ferritecore"))) {
+                FerriteCoreCompat.initializeExistingStates();
+            }
+            if (env == EnvType.CLIENT && ordered.stream().anyMatch(mod -> mod.id().equals("sodium-extra"))) {
+                SodiumExtraCompat.initializeExistingAnimations();
+            }
         } catch (Throwable t) {
             String text = t.getMessage() == null ? t.getClass().getSimpleName() : t.getClass().getSimpleName() + ": " + t.getMessage();
             errors.add("live load failed: " + text);

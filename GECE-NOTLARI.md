@@ -77,6 +77,39 @@ Birleşik rapor çalışma kopyasında: `build/overnight/merged_findings.md` (gi
   açılır; toplu kopyalama yerine sınırlı dolaşma; tüm çekilen nesneler LIMIT'e sayılır; tarama sırasında
   `LivePump.tick()` çağrılır.
 
+### Gece ikinci tur: mixin çakışmaları, inner class ve adaptörler (2026-12-15)
+- **Mixin kilit sırası (c2me deadlock):** `LiveMixins.apply`/`toggle` artık önce Mixin transformer kilidini,
+  sonra processor kilidini alıyor (`MixinTransformer.transformClass` ile aynı sıra). c2me config plugin'i
+  worker thread başlatıp sınıf yüklerken render thread processor'ı tutup transformer'ı bekliyordu; karşılıklı
+  kilitlenme oluşuyordu. Yerel yükleme: 214 mixin / 21 config, 94 sınıf, 29 LiveMod, 0 hata; uçtan uca
+  `compat-scan c2me-fabric`: **OK** (29 mod, 95 sınıf, 3080 ms / 4439 ms).
+- **Mixin inner class'ları:** alias kopyaları mixin'in iç/anonim sınıflarını `dev.pulse.lateinit` altına
+  taşıyıp referansları yeniden eşliyor (nest öznitelikleri kaldırılır, private üyeler açılır). c2me'nin
+  `ThreadLocal` static alanı (`MixinBlock$1`) artık başlatılıyor; `LateMixinCompatTest` bunu kapsıyor.
+- **`@Shadow` instance alanları:** alias'lardaki GETFIELD/PUTFIELD, `LateAccess` yansıma köprüsüyle
+  üretilen alıcı/ayarlayıcı yardımcılara yönlendiriliyor; primitive kutulama/açma dahil. Record static
+  alanları için yansıma geri dönüşü eklendi. Bu sırada test sayısı 34'e çıktı (12 installer, 22 core).
+- **FerriteCore:** Mevcut blok durumları `StateHolder.owner` kimliğine göre gruplanıp
+  `FastMapStateHolderImpl.initializeFastMap` çağrılıyor (1286 grup / 35 723 durum); tarama **OK**
+  (1 mod, 11 sınıf, 1062 / 2312 ms).
+- **Sodium Extra:** `animatedTexturesStates` atlastaki animasyonlu sprite sırasıyla eşlenip hem Sodium
+  Extra `sprite` hem Sodium `parent` alanları dolduruluyor (63 durum / 63 parent); tarama **OK**
+  (3 mod, 95 sınıf, 2704 / 4007 ms).
+- **Xaero's Minimap:** geç pip renderer kaydı (`LatePictureInPicture`) çalışan GUI renderer'a ekleniyor;
+  tarama **OK** (2 mod, 8 kayıt, 28 sınıf, 2477 / 4401 ms).
+- **Xaero's World Map:** quick-play sırasında ilk `LoadingOverlay` hâlâ solarken `reloadResourcePacks()`
+  erteleniyordu; `ClientRefresh.clearFadingLoadingOverlay` yüklemesi bitmiş (`fadeOutStart != -1`)
+  overlay'i kaldırıp kaynak yeniden yüklemeyi hemen başlatıyor; modun `vanilla_states.dat` dosyası
+  ilk tick'ten önce hazır oluyor. Tarama **OK** (2 mod, 4 kayıt, 22 sınıf, 2311 / 3484 ms).
+- **Entity Model Features (bilinen VM sınırı):** 104 mixin / 2 config, 95 sınıf, 0 Pulse hatası; ancak
+  JBR 25.0.4 b508.27 C2 derleyicisi `ciMethod.cpp:749 guarantee(CURRENT_THREAD_ENV->jvmti_state_changed())
+  failed: old method not detected` ile çöküyor (enhanced redefinition'ın dolaylı etkilediği alt sınıf
+  metotları; 1095 sınıf yeniden tanımlandı). İki kez yerel yükleme ve tarama ile tekrarlandı; Pulse mixin
+  hatası değil, çalışma zamanı sınırı olarak belgelendi.
+- **Tarama sonuçları:** `sodium-extra`, `ferrite-core`, `c2me-fabric`, `xaeros-minimap`,
+  `xaeros-world-map` artık **OK**; `iris` önceden temiz ret; `entity-model-features` yukarıdaki VM
+  sınırı nedeniyle FAIL.
+
 ### Installer / yapı / test
 - Sürüm `0.2.0`; Minecraft/loader/installer sürümleri `gradle.properties` → `pulse-installer.properties`
   ile installer'a gömülür (profil id, URL, User-Agent, yardım metni).
@@ -103,7 +136,7 @@ Birleşik rapor çalışma kopyasında: `build/overnight/merged_findings.md` (gi
 ## Doğrulama
 
 - `./gradlew build --warning-mode all`: BUILD SUCCESSFUL, 0 uyarı.
-- Birim testleri: 30/30 geçti (installer 12, core 18).
+- Birim testleri: 34/34 geçti (installer 12, core 22).
 - Oyun içi hop testi (A: 8 mod → A → B: 3 sentetik → A), boş önbellekle,
   `-Dpulse.autoTrust=true`: ilk join 390 mixin / 9 config, 196 sınıf, 5 kayıt, 40 tuş ataması,
   0 hata, canlı yükleme 4419 ms (toplam 6360 ms). B'de AppleSkin kapatıldı (1 listener, 8 sınıf,
